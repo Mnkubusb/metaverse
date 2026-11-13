@@ -1,0 +1,91 @@
+"use client";
+import { useEffect, useRef, useState } from 'react';
+import CampusMap, { WALKERS, pointAt, routeLength } from './CampusMap';
+import { webglAvailable, World3D, type ActorView, type SceneData } from '@/lib/world3d';
+
+// The landing hero's tour: main gate, up past the academic quadrangles, across to the hostels and back.
+const TOUR: [number, number][] = [[76, 98], [71, 84], [58, 70], [70, 58], [88, 62], [98, 82], [88, 100]];
+const TOUR_SPEED = 1.1; // tiles per second
+
+/** Smooth closed loop through the tour's points (Catmull-Rom), at distance d along it. */
+function tourPoint(d: number): { x: number; y: number } {
+  const n = TOUR.length;
+  const leg = d / 14; // roughly one leg every 14 tiles
+  const i = Math.floor(leg) % n, t = leg - Math.floor(leg);
+  const p = (k: number) => TOUR[(i + k + n) % n]!;
+  const [p0, p1, p2, p3] = [p(-1), p(0), p(1), p(2)];
+  const cr = (a: number, b: number, c: number, e: number) =>
+    0.5 * (2 * b + (c - a) * t + (2 * a - 5 * b + 4 * c - e) * t * t + (3 * b - a - 3 * c + e) * t * t * t);
+  return { x: cr(p0[0], p1[0], p2[0], p3[0]), y: cr(p0[1], p1[1], p2[1], p3[1]) };
+}
+
+/**
+ * The campus in 3D with students walking it, as a backdrop.
+ * - `drift`: a slow tour of the campus (the landing hero).
+ * - `gate`: a fixed view of the tile `focus`.
+ * Falls back to the flat map where WebGL is missing.
+ */
+export default function Campus3D({ mode, focus = [76, 96] }: { mode: 'drift' | 'gate'; focus?: [number, number] }) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [flat, setFlat] = useState(false);
+  const [ready, setReady] = useState(false);
+  const [fx, fy] = focus;
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    if (!webglAvailable()) { setFlat(true); return; }
+    let world: World3D | null = null;
+    let raf = 0;
+    let cancelled = false;
+    const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    fetch('/campus/scenes/gec-bilaspur-campus.json')
+      .then((r) => (r.ok ? (r.json() as Promise<SceneData>) : Promise.reject(new Error(String(r.status)))))
+      .then((scene) => {
+        if (cancelled) return;
+        world = new World3D(canvas);
+        world.load(scene);
+        world.cinematic(mode === 'drift' ? 30 : 24, mode === 'drift' ? 21 : 24);
+        const t0 = performance.now();
+        let last = t0, shown = 0;
+        const tick = (now: number) => {
+          const dt = Math.min(now - last, 100);
+          last = now;
+          const t = still ? 8 : (now - t0) / 1000;
+          const parent = canvas.parentElement!;
+          world!.resize(parent.clientWidth, parent.clientHeight, window.devicePixelRatio || 1);
+          const actors: ActorView[] = WALKERS.map((w) => {
+            const pace = w.speed * 0.55; // strolling, not hurrying
+            const len = routeLength(w.route);
+            const d = ((t + w.start) * pace) % (len * 2);
+            const back = d > len;
+            const p = pointAt(w.route, back ? len * 2 - d : d);
+            const heading = { down: 0, right: Math.PI / 2, up: Math.PI, left: -Math.PI / 2 }[p.dir] + (back ? Math.PI : 0);
+            return { id: w.avatar, x: p.x - 0.5, y: p.y - 0.5, heading, speed: still ? 0 : pace, avatar: w.avatar, seated: false, self: false };
+          });
+          const at = mode === 'drift' ? tourPoint(t * TOUR_SPEED) : { x: fx, y: fy };
+          world!.frame(now, dt, at, actors);
+          if (++shown === 3) setReady(true);
+          if (!still || shown < 40) raf = requestAnimationFrame(tick); // reduced motion: settle, then hold the frame
+        };
+        raf = requestAnimationFrame(tick);
+      })
+      .catch((err) => {
+        console.warn('3D backdrop unavailable', err);
+        if (!cancelled) setFlat(true);
+      });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(raf);
+      world?.dispose();
+    };
+  }, [mode, fx, fy]);
+
+  if (flat) return <CampusMap mode={mode} focus={focus} />;
+  return (
+    <div aria-hidden className="absolute inset-0 overflow-hidden bg-[#9fc3dc]">
+      <canvas ref={canvasRef} className="absolute inset-0 size-full transition-opacity duration-700" style={{ opacity: ready ? 1 : 0 }} />
+    </div>
+  );
+}

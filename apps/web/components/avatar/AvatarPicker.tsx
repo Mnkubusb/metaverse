@@ -13,13 +13,24 @@ interface Avatar {
   imageUrl: string;
 }
 
+// Portraits of the 3D characters (rendered from lib/world3d/characters.ts), in the pixel sheets'
+// layout: 80px frames, five walking frames on the first row, standing still on the second.
+const PORTRAITS = new Set(['classic', 'cse-blue', 'crimson', 'forest', 'violet', 'rose', 'charcoal', 'teal',
+  'avatar-1', 'avatar-2', 'avatar-3', 'avatar-4', 'avatar-5', 'avatar-6', 'avatar-7', 'avatar-8']);
+function portraitFor(url: string) {
+  const id = url.includes('WalkAnimations') ? 'classic' : url.split('/').pop()?.replace(/\.png$/, '') ?? '';
+  return PORTRAITS.has(id) ? `/world3d/avatars/${id}.png` : null;
+}
+
 export function AvatarSprite({ url, walking = false, className }: { url: string; walking?: boolean; className?: string }) {
+  const portrait = portraitFor(url);
   return (
     <div
       aria-hidden
       data-walking={walking}
+      data-3d={!!portrait}
       className={cn('avatar-sprite', className)}
-      style={{ backgroundImage: `url("${url}")` }}
+      style={{ backgroundImage: `url("${portrait ?? url}")` }}
     />
   );
 }
