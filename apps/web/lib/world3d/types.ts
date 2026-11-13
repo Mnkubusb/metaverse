@@ -1,0 +1,53 @@
+import type { Pt } from './geometry';
+
+export interface SceneFeature {
+  k: string;            // building | road | lawn | court | paver | asphalt | water | sand | dirt | field | platform | rail | fob | fence | trail
+  p: Pt[];
+  n?: string;
+  w?: number;           // roads / trails: width in tiles
+  sub?: string;
+  style?: string;       // buildings: roof style a-d
+  floors?: number;
+  holes?: Pt[][];
+  house?: boolean;
+}
+export interface SceneProp { k: string; x: number; y: number; w: number; h: number; img: string; t?: string }
+export interface SceneDoor { n: string; x: number; y: number }
+export interface SceneData {
+  id: string;
+  width: number;
+  height: number;
+  spawn: [number, number];
+  features: SceneFeature[];
+  props: SceneProp[];
+  doors: SceneDoor[];
+}
+
+/** What the renderer needs to know about a player each frame. */
+export interface ActorView {
+  id: string;
+  /** rendered position in tiles (tile centre = integer) */
+  x: number;
+  y: number;
+  /** facing, radians: 0 = towards the camera (south), PI/2 = east */
+  heading: number;
+  /** tiles per second */
+  speed: number;
+  avatar: string;
+  seated: boolean;
+  /** which way a seated player faces (classroom benches face the board, park benches the path) */
+  seatFacing?: number;
+  self: boolean;
+}
+
+/** One placed map element, as the room builder needs it. */
+export interface PlacedElement {
+  id: string;        // the placement's id (screens are keyed by it)
+  kind: string;      // element id without the "campus-" prefix
+  img: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  layer: string;
+}

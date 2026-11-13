@@ -1,0 +1,334 @@
+import * as THREE from 'three';
+import { Sky } from 'three/examples/jsm/objects/Sky.js';
+import { Character, CharacterFactory } from './characters';
+import { Materials } from './materials';
+import { BuiltInterior, buildInterior } from './interior';
+import { BuiltWorld, buildWorld } from './scene';
+import type { ActorView, PlacedElement, SceneData } from './types';
+
+const SUN_DIR = new THREE.Vector3(-0.52, 0.74, 0.43).normalize(); // mid-afternoon, from the south-west
+const ROOM_SUN = new THREE.Vector3(-0.22, 1, 0.42).normalize();      // ceiling light, a little from the front
+const MIN_DIST = 5.5, MAX_DIST = 30;
+
+/**
+ * The 3D view of a space's outdoors: real building outlines, textured ground, sun and shadows,
+ * and animated people. The game itself (tiles, collision, networking) stays in spaceGrid; this
+ * only draws what it is told and answers "where on screen is this tile" / "which tile is under
+ * the pointer".
+ */
+export class World3D {
+  private renderer: THREE.WebGLRenderer;
+  private scene = new THREE.Scene();
+  private camera = new THREE.PerspectiveCamera(32, 1, 0.5, 900);
+  private sun = new THREE.DirectionalLight(0xfff1dc, 3.1);
+  private mats: Materials;
+  private world: BuiltWorld | null = null;
+  private room: BuiltInterior | null = null;
+  private sky = new Sky();
+  private hemi = new THREE.HemisphereLight(0xcfe4ff, 0x6b7a4a, 0.75);
+  private fog = new THREE.Fog(0xbfd3e2, 42, 150);
+  private sunDir = SUN_DIR;
+  private factory = new CharacterFactory();
+  private people = new Map<string, Character>();
+  private focus = new THREE.Vector3();
+  private hasFocus = false;
+  private dist = 12.5;
+  private distTarget = 12.5;
+  private width = 1;
+  private height = 1;
+  private marker: THREE.Mesh;
+  private markerSince = 0;
+  private ghosted = new Set<THREE.Object3D>();
+  private lastOcclusion = 0;
+  private raycaster = new THREE.Raycaster();
+  private tmp = new THREE.Vector3();
+  private disposed = false;
+  // rendering quality steps down on machines that can't hold a smooth frame rate
+  private quality = 2;
+  private slow = 0;
+  private frames = 0;
+  private dpr = 1;
+  private pitchOverride: number | null = null;
+
+  constructor(private canvas: HTMLCanvasElement) {
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 0.7;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.mats = new Materials(Math.min(8, this.renderer.capabilities.getMaxAnisotropy()));
+
+    // sky, and the same sky as the light that fills shadows and shows in glass
+    const sky = this.sky;
+    sky.scale.setScalar(800);
+    const u = sky.material.uniforms;
+    u.turbidity!.value = 5.5;
+    u.rayleigh!.value = 1.7;
+    u.mieCoefficient!.value = 0.006;
+    u.mieDirectionalG!.value = 0.82;
+    u.sunPosition!.value.copy(SUN_DIR);
+    this.scene.add(sky);
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const envScene = new THREE.Scene();
+    const envSky = new Sky();
+    envSky.scale.setScalar(800);
+    envSky.material.uniforms.sunPosition!.value.copy(SUN_DIR);
+    envSky.material.uniforms.turbidity!.value = 5.5;
+    envSky.material.uniforms.rayleigh!.value = 1.7;
+    envScene.add(envSky);
+    this.scene.environment = pmrem.fromScene(envScene, 0.02).texture;
+    this.scene.environmentIntensity = 0.55;
+    envSky.material.dispose();
+    pmrem.dispose();
+    this.scene.fog = this.fog;
+
+    this.scene.add(this.hemi);
+    this.sun.castShadow = true;
+    this.sun.shadow.mapSize.set(2048, 2048);
+    this.sun.shadow.bias = -0.0004;
+    this.sun.shadow.normalBias = 0.035;
+    this.scene.add(this.sun, this.sun.target);
+
+    const ring = new THREE.RingGeometry(0.26, 0.34, 40);
+    ring.rotateX(-Math.PI / 2);
+    this.marker = new THREE.Mesh(ring, new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.9, depthWrite: false }));
+    this.marker.visible = false;
+    this.marker.renderOrder = 3;
+    this.scene.add(this.marker);
+
+    this.factory.load().catch((err) => console.warn('characters failed to load', err));
+  }
+
+  /** The outdoors of a generated map. */
+  load(data: SceneData) {
+    this.unload();
+    this.world = buildWorld(data, this.mats);
+    this.scene.add(this.world.group);
+    this.setIndoors(false);
+  }
+
+  /** One room of a building. */
+  loadInterior(width: number, height: number, elements: PlacedElement[]) {
+    this.unload();
+    this.room = buildInterior(width, height, elements, this.mats);
+    this.world = this.room;
+    this.scene.add(this.world.group);
+    this.setIndoors(true);
+  }
+
+  private setIndoors(indoors: boolean) {
+    this.hasFocus = false;
+    this.sky.visible = !indoors;
+    this.scene.fog = indoors ? null : this.fog;
+    this.scene.background = indoors ? new THREE.Color(0x0c0d10) : null;
+    this.sunDir = indoors ? ROOM_SUN : SUN_DIR;
+    this.sun.intensity = indoors ? 1.25 : 3.1;
+    this.sun.color.setHex(indoors ? 0xfff4e4 : 0xfff1dc);
+    this.hemi.intensity = indoors ? 1.5 : 0.75;
+    this.hemi.color.setHex(indoors ? 0xfff6ea : 0xcfe4ff);
+    this.hemi.groundColor.setHex(indoors ? 0x9a9084 : 0x6b7a4a);
+    this.scene.environmentIntensity = indoors ? 0.3 : 0.55;
+    this.sun.shadow.radius = indoors ? 5 : 1;
+  }
+
+  /** Where a watch-party screen's picture is on the page (CSS pixels), or null if this room has no such screen. */
+  screenRect(screenId: string) {
+    const corners = this.room?.screens.get(screenId);
+    if (!corners) return null;
+    let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity;
+    for (const c of corners) {
+      const v = this.tmp.copy(c).project(this.camera);
+      const x = (v.x * 0.5 + 0.5) * this.width, y = (-v.y * 0.5 + 0.5) * this.height;
+      l = Math.min(l, x); r = Math.max(r, x); t = Math.min(t, y); b = Math.max(b, y);
+    }
+    return { left: l, top: t, width: r - l, height: b - t };
+  }
+
+  private unload() {
+    if (!this.world) return;
+    this.scene.remove(this.world.group);
+    this.world.dispose();
+    this.world = null;
+    this.room = null;
+    this.ghosted.clear();
+  }
+
+  resize(w: number, h: number, dpr: number) {
+    if (w === this.width && h === this.height) return;
+    this.width = w;
+    this.height = h;
+    this.dpr = dpr;
+    this.renderer.setPixelRatio(Math.min(dpr, this.quality === 2 ? 2 : this.quality === 1 ? 1.25 : 1));
+    this.renderer.setSize(w, h, false);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+  }
+
+  /** A fixed camera distance and downward angle (degrees), for backdrops rather than play. */
+  cinematic(dist: number, pitchDeg: number) {
+    this.dist = this.distTarget = dist;
+    this.pitchOverride = THREE.MathUtils.degToRad(pitchDeg);
+  }
+
+  zoomBy(factor: number) {
+    this.distTarget = Math.min(MAX_DIST, Math.max(MIN_DIST, this.distTarget * factor));
+  }
+
+  setTarget(t: { x: number; y: number } | null, now = performance.now()) {
+    this.marker.visible = !!t;
+    if (t) {
+      this.marker.position.set(t.x + 0.5, 0.06, t.y + 0.5);
+      this.markerSince = now;
+    }
+  }
+
+  greet(id: string, now: number) {
+    this.people.get(id)?.greet(now);
+  }
+
+  /** CSS-pixel position of a point `h` tiles above the centre of tile (x, y). */
+  project(x: number, y: number, h: number) {
+    const v = this.tmp.set(x + 0.5, h, y + 0.5).project(this.camera);
+    return { x: (v.x * 0.5 + 0.5) * this.width, y: (-v.y * 0.5 + 0.5) * this.height, visible: v.z < 1 };
+  }
+
+  /** The tile under a point of the canvas (CSS pixels from its top-left corner). */
+  pick(px: number, py: number): { x: number; y: number } | null {
+    this.raycaster.setFromCamera(new THREE.Vector2((px / this.width) * 2 - 1, -(py / this.height) * 2 + 1), this.camera);
+    const { origin, direction } = this.raycaster.ray;
+    if (direction.y >= -1e-4) return null;
+    const t = -origin.y / direction.y;
+    return { x: Math.floor(origin.x + direction.x * t), y: Math.floor(origin.z + direction.z * t) };
+  }
+
+  frame(now: number, dt: number, self: { x: number; y: number }, actors: ActorView[]) {
+    if (this.disposed) return;
+    const seconds = Math.min(0.1, dt / 1000);
+    this.tuneQuality(dt);
+
+    // camera: eased zoom, and a follow that lags a touch behind the player
+    this.dist += (this.distTarget - this.dist) * (1 - Math.exp(-seconds * 9));
+    const want = this.tmp.set(self.x + 0.5, 0, self.y + 0.5);
+    if (!this.hasFocus || this.focus.distanceTo(want) > 12) { this.focus.copy(want); this.hasFocus = true; }
+    else this.focus.lerp(want, 1 - Math.exp(-seconds * 7));
+    const zoom = (this.dist - MIN_DIST) / (MAX_DIST - MIN_DIST);
+    const pitch = this.pitchOverride ?? THREE.MathUtils.degToRad(27 + 31 * Math.pow(zoom, 0.7));
+    this.camera.position.set(this.focus.x, this.focus.y + Math.sin(pitch) * this.dist, this.focus.z + Math.cos(pitch) * this.dist);
+    this.camera.lookAt(this.focus.x, 0.55, this.focus.z);
+
+    // sun shadows cover what the camera sees, snapped to shadow texels so edges don't crawl
+    const reach = Math.min(46, Math.max(16, this.dist * 1.55));
+    const cam = this.sun.shadow.camera;
+    if (cam.right !== reach) {
+      cam.left = -reach; cam.right = reach; cam.top = reach; cam.bottom = -reach;
+      cam.near = 1; cam.far = 220;
+      cam.updateProjectionMatrix();
+    }
+    const texel = (reach * 2) / this.sun.shadow.mapSize.x;
+    const fx = Math.round(this.focus.x / texel) * texel, fz = Math.round((this.focus.z - reach * 0.25) / texel) * texel;
+    this.sun.target.position.set(fx, 0, fz);
+    this.sun.position.set(fx + this.sunDir.x * 110, this.sunDir.y * 110, fz + this.sunDir.z * 110);
+
+    // people
+    if (this.factory.ready) {
+      const seen = new Set<string>();
+      for (const a of actors) {
+        seen.add(a.id);
+        let c = this.people.get(a.id);
+        if (c && c.avatar !== a.avatar) { this.removePerson(a.id); c = undefined; }
+        if (!c) {
+          c = this.factory.create(a.avatar);
+          if (a.self) c.markSelf();
+          this.people.set(a.id, c);
+          this.scene.add(c.group);
+        }
+        c.update(seconds, now, a);
+      }
+      for (const id of [...this.people.keys()]) if (!seen.has(id)) this.removePerson(id);
+    }
+
+    if (this.marker.visible) {
+      const pulse = 0.5 + 0.5 * Math.sin((now - this.markerSince) / 140);
+      this.marker.scale.setScalar(1 + 0.18 * pulse);
+      (this.marker.material as THREE.MeshBasicMaterial).opacity = 0.55 + 0.4 * pulse;
+    }
+
+    if (this.pitchOverride === null && now - this.lastOcclusion > 110) {
+      this.lastOcclusion = now;
+      this.fadeOccluders(self);
+    }
+    this.world?.update(now);
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  /** Half a minute of grace after loading, then: sharper shadows and full resolution only if frames stay quick. */
+  private tuneQuality(dt: number) {
+    if (++this.frames < 90 || this.quality === 0) return;
+    this.slow = dt > 30 ? this.slow + 1 : Math.max(0, this.slow - 0.25);
+    if (this.slow < 45) return;
+    this.slow = 0;
+    this.quality--;
+    this.renderer.setPixelRatio(Math.min(this.dpr, this.quality === 1 ? 1.25 : 1));
+    this.renderer.setSize(this.width, this.height, false);
+    if (this.quality === 0) {
+      this.sun.shadow.mapSize.set(1024, 1024);
+      this.sun.shadow.map?.dispose();
+      this.sun.shadow.map = null;
+      this.renderer.shadowMap.type = THREE.PCFShadowMap;
+      this.renderer.shadowMap.needsUpdate = true;
+    }
+  }
+
+  private removePerson(id: string) {
+    const c = this.people.get(id);
+    if (!c) return;
+    this.scene.remove(c.group);
+    c.dispose();
+    this.people.delete(id);
+  }
+
+  /** Buildings between the camera and the player turn see-through. */
+  private fadeOccluders(self: { x: number; y: number }) {
+    if (!this.world) return;
+    const head = new THREE.Vector3(self.x + 0.5, 0.6, self.y + 0.5);
+    const origin = this.camera.position;
+    const dir = head.clone().sub(origin);
+    const far = dir.length();
+    dir.normalize();
+    this.raycaster.set(origin, dir);
+    this.raycaster.far = far - 0.2;
+    const hit = new Set<THREE.Object3D>();
+    for (const b of this.world.buildings) {
+      if (!this.raycaster.ray.intersectsBox(b.box)) continue;
+      if (this.raycaster.intersectObject(b.group, true).length) hit.add(b.group);
+    }
+    for (const g of hit) if (!this.ghosted.has(g)) this.setGhost(g, true);
+    for (const g of [...this.ghosted]) if (!hit.has(g)) this.setGhost(g, false);
+  }
+
+  private setGhost(group: THREE.Object3D, on: boolean) {
+    group.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (!mesh.isMesh || Array.isArray(mesh.material)) return;
+      if (on) {
+        mesh.userData.solid = mesh.material;
+        mesh.userData.cast = mesh.castShadow;
+        mesh.material = this.mats.ghost(mesh.material);
+      } else if (mesh.userData.solid) {
+        mesh.material = mesh.userData.solid;
+      }
+    });
+    if (on) this.ghosted.add(group); else this.ghosted.delete(group);
+  }
+
+  dispose() {
+    this.disposed = true;
+    for (const id of [...this.people.keys()]) this.removePerson(id);
+    this.unload();
+    this.mats.dispose();
+    this.marker.geometry.dispose();
+    this.scene.environment?.dispose();
+    this.renderer.dispose();
+  }
+}
