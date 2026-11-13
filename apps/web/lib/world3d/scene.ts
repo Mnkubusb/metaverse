@@ -5,12 +5,15 @@ import { Materials } from './materials';
 import type { SceneData, SceneProp } from './types';
 import { makeBike, makeCar } from './vehicles';
 
+const windTime = { value: 0 };
 const EXT = 44;          // ground continues this many tiles past the map edge, into the haze
 const CHUNK = 32;        // trees are instanced per chunk so off-screen ones are culled
 
 export interface BuiltWorld {
   group: THREE.Group;
   buildings: BuiltBuilding[];
+  /** pools of lamplight on the ground, shown after dark */
+  lampGlow?: THREE.Object3D;
   update(time: number): void;
   dispose(): void;
 }
@@ -276,7 +279,7 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
   addSolid(steel, mats.plain(0xb9bec4, { roughness: 0.35, metalness: 0.9 }), false);
   addSolid(fenceWood, mats.surface('wood', { tint: 0xc9a27a, roughness: 0.9 }));
   addSolid(metal, mats.plain(0x2b3a34, { roughness: 0.5, metalness: 0.6 }));
-  addSolid(lampHeads, mats.plain(0xfff3d6, { emissive: 0xffe2a0, emissiveIntensity: 0.35, roughness: 0.4 }), false);
+  addSolid(lampHeads, mats.lampHead(), false);
   addSolid(wood, mats.surface('wood', { tint: 0xe0b98c, roughness: 0.75 }));
   addSolid(hedge, mats.surface('lawn', { tint: 0x9fc48a, roughness: 1 }));
   addSolid(binGreen, mats.plain(0x2f6b4a, { roughness: 0.6 }));
@@ -326,16 +329,50 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
   const treeMeshes = plantTrees(trees, mats, disposables);
   treeMeshes.forEach((m) => group.add(m));
 
+  // pools of light under the street lamps, switched on at night
+  let lampGlow: THREE.Mesh | undefined;
+  if (lampSpots.length) {
+    const pools = new FlatBuilder(0.07, 1);
+    for (const [x, z] of lampSpots) pools.rect(x - 2.6, z - 2.6, x + 2.6, z + 2.6);
+    const geo = pools.build();
+    const uv = geo.attributes.uv!;
+    // each vertex's place in its lamp's square gives its corner of the glow texture
+    const pos = geo.attributes.position!;
+    for (let i = 0; i < uv.count; i++) {
+      const [x, z] = lampSpots[Math.floor(i / 6)]!;
+      uv.setXY(i, (pos.getX(i) - (x - 2.6)) / 5.2, (pos.getZ(i) - (z - 2.6)) / 5.2);
+    }
+    const c = document.createElement('canvas');
+    c.width = c.height = 128;
+    const g2 = c.getContext('2d')!;
+    const grad = g2.createRadialGradient(64, 64, 2, 64, 64, 64);
+    grad.addColorStop(0, 'rgba(255,214,150,0.85)');
+    grad.addColorStop(0.35, 'rgba(255,200,130,0.4)');
+    grad.addColorStop(1, 'rgba(255,190,120,0)');
+    g2.fillStyle = grad;
+    g2.fillRect(0, 0, 128, 128);
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const m = new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false });
+    lampGlow = new THREE.Mesh(geo, m);
+    lampGlow.visible = false;
+    lampGlow.renderOrder = 2;
+    group.add(lampGlow);
+    disposables.push(geo, tex, m);
+  }
+
   let lastT = 0;
   return {
     group,
     buildings,
+    lampGlow,
     update(time: number) {
       const dt = Math.min(0.1, (time - lastT) / 1000);
       lastT = time;
       const n = waterMat.normalMap!;
       n.offset.x += dt * 0.012;
       n.offset.y += dt * 0.02;
+      windTime.value = time / 1000;
     },
     dispose() {
       disposables.forEach((d) => d.dispose());
@@ -516,6 +553,17 @@ function plantTrees(trees: Tree[], mats: Materials, disposables: { dispose(): vo
     // keep the outward normals on both faces of a card (a flipped back face would go black)
     m.onBeforeCompile = (shader) => {
       shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_begin>', '#undef DOUBLE_SIDED\n#include <normal_fragment_begin>');
+      // a light breeze: crowns sway a little, each tree out of step with its neighbours
+      shader.uniforms.uTime = windTime;
+      shader.vertexShader = 'uniform float uTime;\n' + shader.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+        #ifdef USE_INSTANCING
+          float swayPhase = instanceMatrix[3].x * 0.9 + instanceMatrix[3].z * 0.7;
+        #else
+          float swayPhase = 0.0;
+        #endif
+        float sway = max(0.0, position.y - 0.9);
+        transformed.x += sin(uTime * 1.1 + swayPhase + position.y * 1.7) * 0.035 * sway;
+        transformed.z += cos(uTime * 0.9 + swayPhase * 1.3 + position.x * 2.1) * 0.025 * sway;`);
     };
     return m;
   };

@@ -7,6 +7,7 @@ import { BuiltWorld, buildWorld } from './scene';
 import type { ActorView, PlacedElement, SceneData } from './types';
 
 const SUN_DIR = new THREE.Vector3(-0.52, 0.74, 0.43).normalize(); // mid-afternoon, from the south-west
+const MOON_DIR = new THREE.Vector3(0.38, 0.8, 0.46).normalize();
 const ROOM_SUN = new THREE.Vector3(-0.22, 1, 0.42).normalize();      // ceiling light, a little from the front
 const MIN_DIST = 5.5, MAX_DIST = 30;
 
@@ -49,6 +50,10 @@ export class World3D {
   private frames = 0;
   private dpr = 1;
   private pitchOverride: number | null = null;
+  private outdoorSun = SUN_DIR.clone();
+  private night = false;
+  private lastClock = 0;
+  private indoors = false;
 
   constructor(private canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
@@ -106,6 +111,7 @@ export class World3D {
     this.world = buildWorld(data, this.mats);
     this.scene.add(this.world.group);
     this.setIndoors(false);
+    this.applyClock();
   }
 
   /** One room of a building. */
@@ -117,12 +123,71 @@ export class World3D {
     this.setIndoors(true);
   }
 
+  /** Hour of the day on campus (India Standard Time), or ?hour=… in the address for a look at another time. */
+  private campusHour() {
+    const forced = typeof location !== 'undefined' ? Number(new URLSearchParams(location.search).get('hour')) : NaN;
+    if (forced > 0 && forced < 24) return forced;
+    const now = new Date();
+    return (now.getUTCHours() + now.getUTCMinutes() / 60 + 5.5) % 24;
+  }
+
+  /** Outdoor light for the time of day: where the sun stands, how warm it is, and the night after it sets. */
+  private applyClock() {
+    if (this.indoors) return;
+    const hour = this.campusHour();
+    const day = Math.sin(((hour - 6) / 12) * Math.PI); // 1 at noon, 0 at sunrise and sunset
+    this.night = day < 0.04;
+    const glass = this.mats.glass() as THREE.MeshStandardMaterial, lamp = this.mats.lampHead() as THREE.MeshStandardMaterial;
+    if (this.night) {
+      this.outdoorSun.copy(MOON_DIR);
+      this.sun.color.setHex(0x9fb6ff);
+      this.sun.intensity = 0.6;
+      this.hemi.color.setHex(0x93a6dc);
+      this.hemi.groundColor.setHex(0x1c222b);
+      this.hemi.intensity = 0.5;
+      this.sky.visible = false;
+      this.scene.background = new THREE.Color(0x0a111f);
+      this.fog.color.setHex(0x0a111f);
+      this.fog.near = 34; this.fog.far = 125;
+      this.scene.environmentIntensity = 0.12;
+      this.renderer.toneMappingExposure = 0.95;
+      glass.emissive.setHex(0xffcf8a); glass.emissiveIntensity = 0.75;
+      lamp.emissiveIntensity = 5;
+    } else {
+      const el = THREE.MathUtils.degToRad(Math.max(17, day * 68));
+      const az = ((hour - 12) / 12) * Math.PI;
+      this.outdoorSun.set(-Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el)).normalize();
+      const high = THREE.MathUtils.smoothstep(day, 0.05, 0.55);
+      this.sun.color.setHex(0xffa55c).lerp(new THREE.Color(0xfff1dc), high);
+      this.sun.intensity = 2.0 + 1.1 * high;
+      this.hemi.color.setHex(0xe9c9b0).lerp(new THREE.Color(0xcfe4ff), high);
+      this.hemi.groundColor.setHex(0x6b7a4a);
+      this.hemi.intensity = 0.62 + 0.13 * high;
+      this.sky.visible = true;
+      this.scene.background = null;
+      const u = this.sky.material.uniforms;
+      u.sunPosition!.value.copy(this.outdoorSun);
+      u.rayleigh!.value = 1.7 + 1.6 * (1 - high);
+      this.fog.color.setHex(0xe6c3a4).lerp(new THREE.Color(0xbfd3e2), high);
+      this.fog.near = 42; this.fog.far = 150;
+      this.scene.environmentIntensity = 0.35 + 0.2 * high;
+      this.renderer.toneMappingExposure = 0.84 - 0.14 * high;
+      glass.emissive.setHex(0x000000);
+      lamp.emissiveIntensity = 0.35;
+    }
+    this.sunDir = this.outdoorSun;
+    if (this.world?.lampGlow) this.world.lampGlow.visible = this.night;
+  }
+
   private setIndoors(indoors: boolean) {
+    this.indoors = indoors;
     this.hasFocus = false;
     this.sky.visible = !indoors;
     this.scene.fog = indoors ? null : this.fog;
     this.scene.background = indoors ? new THREE.Color(0x0c0d10) : null;
-    this.sunDir = indoors ? ROOM_SUN : SUN_DIR;
+    this.sunDir = indoors ? ROOM_SUN : this.outdoorSun;
+    this.renderer.toneMappingExposure = 0.7;
+    this.fog.color.setHex(0xbfd3e2);
     this.sun.intensity = indoors ? 1.25 : 3.1;
     this.sun.color.setHex(indoors ? 0xfff4e4 : 0xfff1dc);
     this.hemi.intensity = indoors ? 1.5 : 0.75;
@@ -206,6 +271,7 @@ export class World3D {
     if (this.disposed) return;
     const seconds = Math.min(0.1, dt / 1000);
     this.tuneQuality(dt);
+    if (now - this.lastClock > 120_000) { this.lastClock = now; this.applyClock(); }
 
     // camera: eased zoom, and a follow that lags a touch behind the player
     this.dist += (this.distTarget - this.dist) * (1 - Math.exp(-seconds * 9));

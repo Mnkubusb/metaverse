@@ -70,6 +70,16 @@ export class Materials {
     return m;
   }
 
+  /** Window glass: reflects the sky by day, glows from inside at night (World3D sets the glow). */
+  glass() {
+    return this.plain(0x24384a, { roughness: 0.08, metalness: 0.85, envMapIntensity: 1.6 });
+  }
+
+  /** The lit head of a street lamp. */
+  lampHead() {
+    return this.plain(0xfff3d6, { emissive: 0xffe2a0, emissiveIntensity: 0.35, roughness: 0.4 });
+  }
+
   /** See-through twin of a material, used while a building hides the player. */
   ghost(m: THREE.Material): THREE.Material {
     const key = `ghost:${m.uuid}`;

@@ -188,7 +188,7 @@ export function buildBuilding(f: SceneFeature, mats: Materials, door: SceneDoor 
   add(walls, mats.surface('plaster', { tint: style.wall, roughness: 0.92, normalScale: 0.6 }));
   add(trim, mats.plain(style.band, { roughness: 0.85 }));
   add(frames, mats.plain(f.house ? 0x5b4636 : 0xf3f1ea, { roughness: 0.7 }), false);
-  add(glass, mats.plain(0x24384a, { roughness: 0.08, metalness: 0.85, envMapIntensity: 1.6 }), false);
+  add(glass, mats.glass(), false);
   add(roof, mats.surface(style.roofTex, { tint: style.roof, roughness: 0.9 }));
   add(dark, mats.plain(0x16181a, { roughness: 0.55 }));
 
