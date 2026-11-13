@@ -1,0 +1,112 @@
+"""Vector description of a map's outdoors for the 3D renderer (apps/web/lib/world3d).
+
+The tile JSON drives collision and the 2D view; this keeps the shapes the tiles were rasterized
+from, so the 3D view can draw true building outlines, road ribbons and individual props.
+
+  features  buildings (with courtyard holes and storeys), roads, lawns, paving, water ...
+            points are tile coordinates (floats); polygons repeat the first point last
+  props     every outdoor placement that is not ground or building skin: trees, lamps, benches,
+            cars, doors, signs (with their text) ...
+"""
+import math
+
+from .corrections import FLOORS
+from .layout import building_cells
+from .roads import snap45
+
+SKIN = ("wall-", "wallbase-", "window-", "roof-", "block-")
+
+
+def _area(points):
+    return sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(points, points[1:])) / 2
+
+
+def inset(points, d):
+    """Polygon moved inwards by d (mitred corners). `points` repeats its first point last."""
+    ring = points[:-1]
+    n = len(ring)
+    sign = 1 if _area(points) > 0 else -1
+    out = []
+    for i in range(n):
+        (ax, ay), (bx, by), (cx, cy) = ring[i - 1], ring[i], ring[(i + 1) % n]
+        e1 = (bx - ax, by - ay)
+        e2 = (cx - bx, cy - by)
+        l1, l2 = math.hypot(*e1) or 1, math.hypot(*e2) or 1
+        # inward normals of the two edges at this corner
+        n1 = (-e1[1] / l1 * sign, e1[0] / l1 * sign)
+        n2 = (-e2[1] / l2 * sign, e2[0] / l2 * sign)
+        mx, my = n1[0] + n2[0], n1[1] + n2[1]
+        k = d / max(0.35, (mx * n1[0] + my * n1[1]))
+        out.append((bx + mx * k, by + my * k))
+    return out + [out[0]]
+
+
+def _pts(points):
+    return [[round(x, 2), round(y, 2)] for x, y in points]
+
+
+def _floors(f, lay):
+    if f.name and f.name in lay.building_meta:
+        return lay.building_meta[f.name][1]
+    if f.name:
+        return f.storeys or FLOORS.get(f.name, 1)
+    return f.storeys or 1 + (f.osm_id * 2654435761 >> 7) % 2  # unnamed: one or two, stable per building
+
+
+def build(lay, map_id):
+    feats = []
+    holes = {}
+    for f in lay.features:
+        if f.kind == "courtyard":
+            holes.setdefault(f.name, []).append(_pts(f.points))
+    for f in lay.features:
+        if f.kind == "courtyard":
+            continue
+        d = {"k": f.kind}
+        points = f.points
+        if f.kind == "building":
+            if not points:  # packed houses only exist as grid cells
+                cells = building_cells(lay.grid, f.osm_id)
+                if not cells:
+                    continue
+                xs, ys = [c[0] for c in cells], [c[1] for c in cells]
+                x0, y0, x1, y1 = min(xs) + 0.12, min(ys) + 0.12, max(xs) + 0.88, max(ys) + 0.88
+                points = [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]
+                d["house"] = True
+            d["floors"] = _floors(f, lay)
+            d["style"] = f.style or "d"
+            h = list(holes.get(f.name, [])) if f.name else []
+            if f.yard:
+                h.append(_pts(inset(points, f.yard)))
+            if h:
+                d["holes"] = h
+        if f.name:
+            d["n"] = f.name
+        if f.width:
+            d["w"] = f.width
+        if f.sub:
+            d["sub"] = f.sub
+        if f.kind == "road":
+            points = snap45(points)  # the same 45/90 degree legs the tiles (and collision) were cut from
+        d["p"] = _pts(points)
+        feats.append(d)
+
+    props = []
+    for p in lay.placements:
+        if p.area != "main":
+            continue
+        e = lay.elements[p.key]
+        if e.layer == "floor" or p.key.startswith(SKIN) or p.key.startswith("road:"):
+            continue
+        d = {"k": p.key, "x": p.x, "y": p.y, "w": e.width, "h": e.height, "img": e.image_url}
+        if p.key in lay.signs:
+            d["t"] = lay.signs[p.key]
+        props.append(d)
+
+    return {
+        "id": map_id, "width": lay.width, "height": lay.height,
+        "spawn": list(lay.spawn),
+        "features": feats,
+        "props": props,
+        "doors": [{"n": n, "x": x, "y": y} for (n, x, y) in lay.doors],
+    }

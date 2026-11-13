@@ -78,6 +78,8 @@ class Layout:
     footprints: dict = field(default_factory=dict)  # building name -> (w, h) of its bbox, for interiors
     building_meta: dict = field(default_factory=dict)  # building name -> (template, storeys) when set by a place plan
     road_tiles: dict = field(default_factory=dict)  # pixel-hash -> PNG bytes of the rendered road tiles
+    features: list = field(default_factory=list)   # everything the layout was built from (scene.py)
+    grid: object = None
 
     def element(self, key, w=None, h=None, image_url=None):
         if key not in self.elements:
@@ -516,6 +518,8 @@ def build(features, width, height, rng, plan=None):
             reserved |= {(x + dx, y + dy) for dx in range(-1, w + 1) for dy in range(-1, h + 1)}
         reserved |= {(plan.spawn[0] + dx, plan.spawn[1] + dy) for dx in range(-2, 3) for dy in range(-2, 3)}
         buildings += fill_houses(grid, rng, reserved=reserved)
+    lay.grid = grid
+    lay.features = [f for f in features if f.kind != "building"] + buildings
     open_set = open_cells(grid) if grid.find("road") else None
     for i, f in enumerate(sorted(buildings, key=lambda f: f.osm_id)):
         place_building(lay, grid, f, f.style or STYLES[i % len(STYLES)], rng, open_set)

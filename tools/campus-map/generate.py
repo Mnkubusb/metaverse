@@ -16,6 +16,7 @@ Outputs
   apps/web/public/campus/gec-bilaspur-thumb.png thumbnail shown in the space creator
   tools/campus-map/preview.png                  same as overview, for eyeballing
   tools/campus-map/preview-interiors.png        every room on one sheet
+  apps/web/public/campus/scenes/<map id>.json   outlines + props for the 3D view (campusmap/scene.py)
 
 Areas: the outdoors is area "main"; each building interior is its own area with its
 own walkable grid. Doors are placements with a target (toArea/toX/toY): the two mats
@@ -38,7 +39,7 @@ from pathlib import Path
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from campusmap import areas, emit, geo, layout, places, props, reach, textures  # noqa: E402
+from campusmap import areas, emit, geo, layout, places, props, reach, scene, textures  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 PUBLIC = ROOT / "apps/web/public/campus"
@@ -46,6 +47,7 @@ OSM = Path(__file__).resolve().parent / "osm/gec-bilaspur.osm.json"
 MAP_JSON = ROOT / "packages/db/prisma/maps/gec-bilaspur.json"
 PREVIEW = Path(__file__).resolve().parent / "preview.png"
 PLACES_PREVIEW = Path(__file__).resolve().parent / "places-preview"
+SCENES = PUBLIC / "scenes"   # vector scenes for the 3D view
 
 MAP_ID = "gec-bilaspur-campus"
 MAP_NAME = "GEC Bilaspur Campus"
@@ -107,6 +109,8 @@ def main():
             out = MAP_JSON.parent / f"{map_id}.json"
         preview.resize((lay.width * 4, lay.height * 4), Image.LANCZOS).convert("RGB").save(PUBLIC / thumb.rsplit("/", 1)[-1], optimize=True)
         out.write_text(json.dumps(emit.to_json(lay, map_id, name, thumb, area_defs), indent=1) + "\n")
+        SCENES.mkdir(exist_ok=True)
+        (SCENES / f"{map_id}.json").write_text(json.dumps(scene.build(lay, map_id), separators=(",", ":")) + "\n")
         outdoors = sum(1 for p in lay.placements if p.area == "main")
         print(f"{map_id}: {lay.width}x{lay.height} tiles, {len(lay.elements)} elements, {len(lay.placements)} placements "
               f"({outdoors} outdoors), {reach.reachable_count(lay)} reachable tiles, spawn {lay.spawn}, "
