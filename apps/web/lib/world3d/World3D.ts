@@ -40,6 +40,10 @@ export class World3D {
   private yaw = 0;
   private yawTarget = 0;
   private pitch = THREE.MathUtils.degToRad(21);
+  // a live video (someone's shared screen) playing on one of the room's screens
+  private shown: { id: string; video: HTMLVideoElement } | null = null;
+  private shownMesh: THREE.Mesh | null = null;
+  private shownSize = { w: 1, h: 1 };
   private clearDist = Infinity; // how far back the camera can sit before something solid is in the way
   private width = 1;
   private height = 1;
@@ -133,6 +137,38 @@ export class World3D {
     this.world = this.room;
     this.scene.add(this.world.group);
     this.setIndoors(true);
+    this.mountShown();
+  }
+
+  /**
+   * Plays a video on a screen in the room (a TV, the projector or cinema screen), as part of the
+   * scene: it is seen from any angle and things in front of it cover it. null takes it down.
+   * The request is remembered, so it also applies to a room that is still loading.
+   */
+  showOnScreen(screenId: string, video: HTMLVideoElement | null) {
+    this.shown = video ? { id: screenId, video } : null;
+    this.mountShown();
+  }
+
+  private mountShown() {
+    if (this.shownMesh) {
+      this.scene.remove(this.shownMesh);
+      const m = this.shownMesh.material as THREE.MeshBasicMaterial;
+      m.map?.dispose();
+      m.dispose();
+      this.shownMesh.geometry.dispose();
+      this.shownMesh = null;
+    }
+    const corners = this.shown && this.room?.screens.get(this.shown.id);
+    if (!this.shown || !corners) return;
+    const [tl, tr, , bl] = corners as [THREE.Vector3, THREE.Vector3, THREE.Vector3, THREE.Vector3];
+    const tex = new THREE.VideoTexture(this.shown.video);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    // unlit and untouched by tone mapping: a screen shows its own picture
+    this.shownMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map: tex, toneMapped: false }));
+    this.shownSize = { w: tr.x - tl.x, h: tl.y - bl.y };
+    this.shownMesh.position.set((tl.x + tr.x) / 2, (tl.y + bl.y) / 2, tl.z + 0.008);
+    this.scene.add(this.shownMesh);
   }
 
   /** Hour of the day on campus (India Standard Time), or ?hour=… in the address for a look at another time. */
@@ -232,6 +268,7 @@ export class World3D {
     this.world.dispose();
     this.world = null;
     this.room = null;
+    if (this.shownMesh) this.scene.remove(this.shownMesh);
     this.ghosted.clear();
   }
 
@@ -369,6 +406,13 @@ export class World3D {
     if (this.pitchOverride === null && now - this.lastOcclusion > 110) {
       this.lastOcclusion = now;
       this.fadeOccluders(self);
+    }
+    if (this.shownMesh && this.shown) {
+      // fit the picture inside the screen without stretching it
+      const v = this.shown.video, aspect = v.videoWidth && v.videoHeight ? v.videoWidth / v.videoHeight : 16 / 9;
+      const { w, h } = this.shownSize;
+      const width = Math.min(w, h * aspect);
+      this.shownMesh.scale.set(width, width / aspect, 1);
     }
     this.world?.update(now);
     this.renderer.render(this.scene, this.camera);

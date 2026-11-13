@@ -17,7 +17,7 @@ import NoticeBoard from './NoticeBoard';
 import { ArrowLeft, Check, Clapperboard, DoorOpen, Expand, Globe, Link2, Box, Lock, MapPin, Map as MapIcon, MessageCircle, Minimize, Settings } from 'lucide-react';
 import Link from 'next/link';
 import { useProximityMedia } from '@/lib/useProximityMedia';
-import MediaDock, { MediaControls } from './MediaDock';
+import MediaDock, { MediaControls, type ScreenMount } from './MediaDock';
 import Joystick, { useCoarsePointer } from './TouchControls';
 import { findPath } from '@/lib/pathfind';
 import { cn } from '@/lib/utils';
@@ -337,6 +337,7 @@ const SpaceGrid = ({ id }: { id: string }) => {
   const glRef = useRef<HTMLCanvasElement | null>(null);
   const worldRef = useRef<World3D | null>(null);
   const shownTargetRef = useRef(0);
+  const shareVideoRef = useRef<{ id: string; video: HTMLVideoElement } | null>(null);
   const [scene3d, setScene3d] = useState<SceneData | null>(null);
   const [prefer3d, setPrefer3d] = useState(true);
   const [glOk, setGlOk] = useState(true);
@@ -385,6 +386,9 @@ const SpaceGrid = ({ id }: { id: string }) => {
       x: e.x, y: e.y, w: e.element.width, h: e.element.height, layer: e.element.layer ?? 'objects',
     }));
     world.loadInterior(area.width, area.height, placed);
+    // a share that started before this room (or this renderer) was ready
+    const share = shareVideoRef.current;
+    if (share) world.showOnScreen(share.id, share.video);
   }, [view3d, scene3d, indoors, area, areaElements]);
 
   // --- data loading ---------------------------------------------------------
@@ -1129,8 +1133,8 @@ const SpaceGrid = ({ id }: { id: string }) => {
 
   // Where the shown screen's picture is on the page (the video is laid over it), and how loud
   // the room's copy is from where you stand: full within 2 tiles, silent 14 tiles away.
-  const worldRect = useCallback((): Rect | null => {
-    const sc = shownScreen, cam = cameraRef.current;
+  const rectOf = useCallback((sc: ScreenSpot | null): Rect | null => {
+    const cam = cameraRef.current;
     if (!sc || !canvasRef.current) return null;
     const rect3d = worldRef.current?.screenRect(sc.screenId);
     if (rect3d) return rect3d;
@@ -1141,7 +1145,37 @@ const SpaceGrid = ({ id }: { id: string }) => {
       width: (sc.width * TILE - l - r) * cam.zoom,
       height: (sc.height * TILE - t - b) * cam.zoom,
     };
-  }, [shownScreen]);
+  }, []);
+  const worldRect = useCallback(() => rectOf(shownScreen), [rectOf, shownScreen]);
+
+  // A shared screen plays on the room's own screen when there is one: the TV, projector or cinema
+  // screen nearest the presenter when they started (and not one already running a watch party).
+  const presenterId = media.sharing ? selfId : media.remote.find((r) => r.screen)?.userId ?? null;
+  const [shareSpot, setShareSpot] = useState<ScreenSpot | null>(null);
+  useEffect(() => {
+    if (!presenterId) { setShareSpot(null); return; }
+    setShareSpot((cur) => {
+      const open = screens.filter((sc) => !watching.has(sc.screenId));
+      if (cur && open.some((sc) => sc.screenId === cur.screenId)) return cur; // stays put while they present
+      const who = presenterId === selfId ? selfRef.current : othersRef.current.get(presenterId);
+      if (!who || !open.length) return null;
+      const px = who.seat ? who.seat.x : who.x, py = who.seat ? who.seat.y : who.y;
+      return open.sort((p, q) => screenDistance(p, px, py) - screenDistance(q, px, py))[0]!;
+    });
+  }, [presenterId, screens, watching, selfId]);
+  const screenMount = useMemo<ScreenMount | null>(() => {
+    // in 3D only rooms have real screens to play on; the open-air screen is a flat cut-out there
+    if (!shareSpot || (view3d && !indoors)) return null;
+    return {
+      label: shareSpot.label,
+      attach: (video) => {
+        shareVideoRef.current = video ? { id: shareSpot.screenId, video } : null;
+        if (view3d) worldRef.current?.showOnScreen(shareSpot.screenId, video);
+        return view3d;
+      },
+      rect: () => rectOf(shareSpot),
+    };
+  }, [shareSpot, view3d, indoors, rectOf]);
   const proximity = useCallback(() => {
     const sc = shownScreen, self = selfRef.current;
     if (!sc || !self) return 0;
@@ -1444,6 +1478,7 @@ const SpaceGrid = ({ id }: { id: string }) => {
         screenStream={media.screenStream}
         sharing={media.sharing}
         onStopSharing={media.toggleScreen}
+        screenMount={screenMount}
       />
       {view3d && <canvas ref={glRef} aria-hidden className="absolute inset-0 h-full w-full" />}
       <canvas
