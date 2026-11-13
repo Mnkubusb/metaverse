@@ -43,6 +43,8 @@ export class World3D {
   // a live video (someone's shared screen) playing on one of the room's screens
   private shown: { id: string; video: HTMLVideoElement } | null = null;
   private shownMesh: THREE.Mesh | null = null;
+  private shownAll: THREE.Mesh[] = [];
+  private shownTex: THREE.VideoTexture | null = null;
   private shownSize = { w: 1, h: 1 };
   private clearDist = Infinity; // how far back the camera can sit before something solid is in the way
   private width = 1;
@@ -151,24 +153,45 @@ export class World3D {
   }
 
   private mountShown() {
-    if (this.shownMesh) {
-      this.scene.remove(this.shownMesh);
-      const m = this.shownMesh.material as THREE.MeshBasicMaterial;
-      m.map?.dispose();
-      m.dispose();
-      this.shownMesh.geometry.dispose();
-      this.shownMesh = null;
+    for (const m of this.shownAll) {
+      this.scene.remove(m);
+      m.geometry.dispose();
+      (m.material as THREE.Material).dispose();
     }
-    const corners = this.shown && this.room?.screens.get(this.shown.id);
-    if (!this.shown || !corners) return;
-    const [tl, tr, , bl] = corners as [THREE.Vector3, THREE.Vector3, THREE.Vector3, THREE.Vector3];
-    const tex = new THREE.VideoTexture(this.shown.video);
+    this.shownAll = [];
+    this.shownMesh = null;
+    this.shownTex?.dispose();
+    this.shownTex = null;
+    const room = this.room;
+    if (!this.shown || !room) return;
+    const corners = room.screens.get(this.shown.id);
+    if (!corners && !room.monitors.length) return;
+    const tex = this.shownTex = new THREE.VideoTexture(this.shown.video);
     tex.colorSpace = THREE.SRGBColorSpace;
     // unlit and untouched by tone mapping: a screen shows its own picture
-    this.shownMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map: tex, toneMapped: false }));
-    this.shownSize = { w: tr.x - tl.x, h: tl.y - bl.y };
-    this.shownMesh.position.set((tl.x + tr.x) / 2, (tl.y + bl.y) / 2, tl.z + 0.008);
-    this.scene.add(this.shownMesh);
+    const material = () => new THREE.MeshBasicMaterial({ map: tex, toneMapped: false });
+    if (corners) {
+      const [tl, tr, , bl] = corners as [THREE.Vector3, THREE.Vector3, THREE.Vector3, THREE.Vector3];
+      this.shownMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), material());
+      this.shownSize = { w: tr.x - tl.x, h: tl.y - bl.y };
+      this.shownMesh.position.set((tl.x + tr.x) / 2, (tl.y + bl.y) / 2, tl.z + 0.008);
+      this.shownAll.push(this.shownMesh);
+    }
+    if (room.monitors.length) {
+      // every computer monitor in the room carries the same picture
+      const pos: number[] = [], uv: number[] = [];
+      for (const [tl, tr, br, bl] of room.monitors as [THREE.Vector3, THREE.Vector3, THREE.Vector3, THREE.Vector3][]) {
+        for (const [p, u, v] of [[bl, 0, 0], [br, 1, 0], [tr, 1, 1], [bl, 0, 0], [tr, 1, 1], [tl, 0, 1]] as [THREE.Vector3, number, number][]) {
+          pos.push(p.x, p.y, p.z + 0.004);
+          uv.push(u, v);
+        }
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+      this.shownAll.push(new THREE.Mesh(geo, material()));
+    }
+    for (const m of this.shownAll) this.scene.add(m);
   }
 
   /** Hour of the day on campus (India Standard Time), or ?hour=… in the address for a look at another time. */
@@ -235,8 +258,8 @@ export class World3D {
     this.scene.background = indoors ? new THREE.Color(0x0c0d10) : null;
     this.sunDir = indoors ? ROOM_SUN : this.outdoorSun;
     // the camera keeps facing the way it was; rooms are seen from a little higher and closer
-    this.pitch = THREE.MathUtils.degToRad(indoors ? 34 : 21);
-    this.dist = this.distTarget = indoors ? 7 : 8;
+    this.pitch = THREE.MathUtils.degToRad(indoors ? 14 : 21);
+    this.dist = this.distTarget = indoors ? 4.6 : 8; // inside, the camera stays under the ceiling
     this.clearDist = Infinity;
     this.renderer.toneMappingExposure = 0.7;
     this.fog.color.setHex(0xbfd3e2);
@@ -268,7 +291,7 @@ export class World3D {
     this.world.dispose();
     this.world = null;
     this.room = null;
-    if (this.shownMesh) this.scene.remove(this.shownMesh);
+    for (const m of this.shownAll) this.scene.remove(m);
     this.ghosted.clear();
   }
 

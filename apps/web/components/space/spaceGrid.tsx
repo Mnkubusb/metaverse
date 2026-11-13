@@ -1157,12 +1157,15 @@ const SpaceGrid = ({ id }: { id: string }) => {
     setShareSpot((cur) => {
       const open = screens.filter((sc) => !watching.has(sc.screenId));
       if (cur && open.some((sc) => sc.screenId === cur.screenId)) return cur; // stays put while they present
+      // a computer lab without a big screen: the monitors carry it (in 3D, where they are real screens)
+      const lab = view3d && indoors && areaElements.some((e) => e.element.id === 'campus-pc-desk');
+      if (!open.length) return lab ? cur?.screenId === 'monitors' ? cur : { screenId: 'monitors', label: 'computer screens', x: 0, y: 0, width: 0, height: 0, inset: [0, 0, 0, 0] } : null;
       const who = presenterId === selfId ? selfRef.current : othersRef.current.get(presenterId);
-      if (!who || !open.length) return null;
+      if (!who) return null;
       const px = who.seat ? who.seat.x : who.x, py = who.seat ? who.seat.y : who.y;
       return open.sort((p, q) => screenDistance(p, px, py) - screenDistance(q, px, py))[0]!;
     });
-  }, [presenterId, screens, watching, selfId]);
+  }, [presenterId, screens, watching, selfId, view3d, indoors, areaElements]);
   const screenMount = useMemo<ScreenMount | null>(() => {
     // in 3D only rooms have real screens to play on; the open-air screen is a flat cut-out there
     if (!shareSpot || (view3d && !indoors)) return null;

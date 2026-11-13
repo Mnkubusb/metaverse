@@ -10,6 +10,8 @@ const WALL_H = 2.5;
 export interface BuiltInterior extends BuiltWorld {
   /** corners of each watch-party screen's picture, for laying the video over it */
   screens: Map<string, THREE.Vector3[]>;
+  /** corners of every computer monitor's picture: a shared screen shows on all of them too */
+  monitors: THREE.Vector3[][];
 }
 
 const FLOORS: Record<string, { colour: string; grout: string; gloss: number } | { tex: string; tint: number }> = {
@@ -57,6 +59,7 @@ export function buildInterior(width: number, height: number, elements: PlacedEle
   const group = new THREE.Group();
   const disposables: { dispose(): void }[] = [];
   const screens = new Map<string, THREE.Vector3[]>();
+  const monitors: THREE.Vector3[][] = [];
   const loader = new THREE.TextureLoader();
   const sprites = new Map<string, THREE.Texture>();
   const sprite = (img: string) => {
@@ -110,6 +113,14 @@ export function buildInterior(width: number, height: number, elements: PlacedEle
   const wallTint = WALL_TINT[back?.kind.split('-')[3] ?? ''] ?? 0xece3cf;
   const dadoTint = new THREE.Color(wallTint).multiplyScalar(0.72).getHex();
   const leaves: [number, number, number][] = [];
+  const tallThings = new MeshBuilder(); // shelves and cupboards: unseen copies the camera treats as walls
+  // staircases: the tiles that lead up, and the ones that lead down, each as one block
+  const block = (kind: string) => {
+    const tiles = elements.filter((e) => e.kind === kind);
+    return tiles.length ? { x0: Math.min(...tiles.map((t) => t.x)), x1: Math.max(...tiles.map((t) => t.x + 1)), z0: Math.min(...tiles.map((t) => t.y)), z1: Math.max(...tiles.map((t) => t.y + 1)) } : null;
+  };
+  const up = block('stairs-up'), down = block('stairs-down');
+  const STEP_RUN = 0.2, STEP_RISE = 0.125;
 
   for (const e of elements) {
     const k = e.kind;
@@ -117,18 +128,21 @@ export function buildInterior(width: number, height: number, elements: PlacedEle
     if (k.startsWith('floor-') && e.w > 1) {
       const kind = k.replace(/^floor-/, '').replace(/-\d+x\d+$/, '');
       const spec = FLOORS[kind] ?? FLOORS.tile!;
-      const geo = new THREE.PlaneGeometry(e.w, e.h);
-      geo.rotateX(-Math.PI / 2);
-      const uv = geo.attributes.uv!;
-      for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * e.w / ('tex' in spec ? 3 : 2), uv.getY(i) * e.h / ('tex' in spec ? 3 : 2));
+      // the floor, with an opening where a staircase goes down through it
+      const fb = new MeshBuilder();
+      const well = down && down.x0 >= e.x && down.x1 <= e.x + e.w && down.z0 >= e.y && down.z1 <= e.y + e.h ? down : null;
+      fb.cap([[e.x, e.y], [e.x + e.w, e.y], [e.x + e.w, e.y + e.h], [e.x, e.y + e.h]],
+        well ? [[[well.x0, well.z0], [well.x1, well.z0], [well.x1, well.z1], [well.x0, well.z1]]] : [], 0, 'tex' in spec ? 3 : 2);
+      const geo = fb.build();
       let m: THREE.Material;
       if ('tex' in spec) m = mats.surface(spec.tex, { tint: spec.tint, roughness: spec.tex === 'wood' ? 0.45 : 1 });
       else {
         m = new THREE.MeshStandardMaterial({ map: tileTexture(spec.colour, spec.grout), roughness: spec.gloss, metalness: 0.05, envMapIntensity: 0.7 });
         disposables.push(m);
       }
-      const o = mesh(geo, m, false);
-      o.position.set(e.x + e.w / 2, 0, e.y + e.h / 2);
+      mesh(geo, m, false);
+    } else if (k === 'stairs-up' || k === 'stairs-down') {
+      // built as real flights below
     } else if (e.layer === 'floor') {
       decal(e.img, e, k === 'floor-stage' ? 0.016 : 0.012);
     } else if (k.startsWith('in-wall-back')) {
@@ -200,6 +214,8 @@ export function buildInterior(width: number, height: number, elements: PlacedEle
         for (const mx of [x0 + 0.5, x1 - 0.5]) {
           dark.box(mx - 0.24, 0.6, zc - 0.2, mx + 0.24, 0.92, zc - 0.17);
           screenGlow.box(mx - 0.21, 0.63, zc - 0.172, mx + 0.21, 0.89, zc - 0.165);
+          const mz = zc - 0.162;
+          monitors.push([new THREE.Vector3(mx - 0.21, 0.89, mz), new THREE.Vector3(mx + 0.21, 0.89, mz), new THREE.Vector3(mx + 0.21, 0.63, mz), new THREE.Vector3(mx - 0.21, 0.63, mz)]);
           dark.box(mx - 0.03, 0.52, zc - 0.2, mx + 0.03, 0.62, zc - 0.17);
           dark.box(mx - 0.1, 0.52, zc - 0.24, mx + 0.1, 0.535, zc - 0.13);
           white.box(mx - 0.2, 0.52, zc + 0.02, mx + 0.2, 0.535, zc + 0.14);
@@ -254,6 +270,7 @@ export function buildInterior(width: number, height: number, elements: PlacedEle
       const tall = k === 'lathe' ? 0.95 : k === 'locker' ? 1.55 : 1.75, depth = k === 'lathe' ? 0.7 : 0.42;
       const zf = e.y + e.h - (k === 'lathe' ? 0.15 : 0.02) , zb = zf - depth;
       (k === 'bookshelf' ? woodDark : k === 'lathe' ? green : steel).box(x0 + 0.05, 0, zb, x1 - 0.05, tall, zf);
+      if (tall > 1.2) tallThings.box(x0 + 0.05, 0, zb, x1 - 0.05, tall, zf);
       picture(e.img, x0 + 0.05, x1 - 0.05, 0, tall, zf + 0.012);
     } else if (k === 'notice-board') {
       for (const px of [x0 + 0.2, x1 - 0.24]) metal.box(px, 0, zc - 0.02, px + 0.04, 1.5, zc + 0.02);
@@ -264,12 +281,97 @@ export function buildInterior(width: number, height: number, elements: PlacedEle
     }
   }
 
+  // ---- stairs
+  const steps = new MeshBuilder(), pit = new MeshBuilder();
+  if (up) {
+    // a flight rising northwards from the stair tiles, on through an opening in the ceiling
+    const count = Math.ceil(wallH / STEP_RISE);
+    for (let i = 0; i < count; i++) {
+      const z1 = up.z1 - i * STEP_RUN, top = (i + 1) * STEP_RISE;
+      const overTiles = z1 - STEP_RUN >= up.z0 - 0.001;
+      steps.box(up.x0 + 0.1, overTiles ? 0 : top - 0.28, z1 - STEP_RUN, up.x1 - 0.04, top, z1, 2);
+      if (i % 3 === 0) metal.box(up.x0 + 0.1, top, z1 - STEP_RUN / 2 - 0.02, up.x0 + 0.14, top + 0.6, z1 - STEP_RUN / 2 + 0.02);
+      metal.box(up.x0 + 0.09, top + 0.58, z1 - STEP_RUN, up.x0 + 0.15, top + 0.63, z1); // handrail, stepped with the flight
+    }
+  }
+  if (down) {
+    // a stairwell: steps going down southwards into an opening in the floor, railed on its far side
+    const depth = 1.5, count = Math.round((down.z1 - down.z0) / STEP_RUN);
+    for (let i = 0; i < count; i++) {
+      const z0 = down.z0 + i * STEP_RUN;
+      steps.box(down.x0 + 0.04, -depth, z0, down.x1 - 0.04, -(i + 1) * STEP_RISE, z0 + STEP_RUN, 2);
+    }
+    pit.wall(down.x0, down.z1, down.x0, down.z0, -depth, 0);   // west side, facing in
+    pit.wall(down.x1, down.z0, down.x1, down.z1, -depth, 0);   // east side
+    pit.wall(down.x1, down.z1, down.x0, down.z1, -depth, 0);   // south end
+    pit.wall(down.x0, down.z0, down.x1, down.z0, -depth, 0);   // north end, under the top step
+    metal.box(down.x0, 0.55, down.z1 - 0.03, down.x1, 0.6, down.z1 + 0.03);
+    metal.box(down.x0, 0.28, down.z1 - 0.015, down.x1, 0.31, down.z1 + 0.015);
+    for (const px of [down.x0 + 0.03, (down.x0 + down.x1) / 2, down.x1 - 0.03]) metal.box(px - 0.03, 0, down.z1 - 0.03, px + 0.03, 0.55, down.z1 + 0.03);
+  }
+
+  // ---- ceiling: only its underside is drawn, so it shows from inside the room and never hides
+  // the room from a camera above it. Tube lights and fans hang from it.
+  const tall = wallH > WALL_H + 0.1;
+  const cx0 = 0.7, cx1 = width - 0.7, cz0 = wallZ - 0.3, cz1 = height - 0.15;
+  const ceil = new MeshBuilder();
+  const gap = up ? [[[up.x0, up.z0 - 2.2], [up.x1, up.z0 - 2.2], [up.x1, up.z0 + 0.4], [up.x0, up.z0 + 0.4]] as [number, number][]] : [];
+  ceil.cap([[cx0, cz0], [cx1, cz0], [cx1, cz1], [cx0, cz1]], gap, wallH, 3);
+  const ceilGeo = ceil.build();
+  { // turn it to face down
+    const pos = ceilGeo.attributes.position!, nor = ceilGeo.attributes.normal!, uv = ceilGeo.attributes.uv!;
+    for (let i = 0; i < pos.count; i += 3) {
+      for (const attr of [pos, uv]) {
+        const size = attr.itemSize, a = i + 1, b = i + 2;
+        for (let c = 0; c < size; c++) { const t = attr.array[a * size + c]!; attr.array[a * size + c] = attr.array[b * size + c]!; attr.array[b * size + c] = t; }
+      }
+    }
+    for (let i = 0; i < nor.count; i++) nor.setY(i, -1);
+  }
+  const ceilMat = new THREE.MeshStandardMaterial({ map: mats.texture('plaster2', true), color: 0xf2efe6, roughness: 1, emissive: 0xf2efe6, emissiveIntensity: 0.22 });
+  disposables.push(ceilMat);
+  mesh(ceilGeo, ceilMat, false).receiveShadow = false;
+  const tubes = new MeshBuilder(), fanParts: THREE.Object3D[] = [];
+  const bladeGeo = new THREE.BoxGeometry(0.62, 0.012, 0.13);
+  bladeGeo.translate(0.4, 0, 0);
+  disposables.push(bladeGeo);
+  const fanMat = mats.plain(0xe8e4da, { roughness: 0.5 });
+  for (let z = cz0 + 2.2; z < cz1 - 1; z += 4.5) {
+    for (let x = cx0 + 2.5, n = 0; x < cx1 - 1.5; x += 3, n++) {
+      if (up && x > up.x0 - 0.5 && z > up.z0 - 2.6 && z < up.z1 + 0.5) continue;
+      if (n % 2 === 0) {
+        tubes.box(x - 0.6, wallH - 0.07, z - 0.04, x + 0.6, wallH - 0.01, z + 0.04);
+      } else if (!tall) {
+        metal.box(x - 0.015, wallH - 0.32, z - 0.015, x + 0.015, wallH, z + 0.015);
+        metal.box(x - 0.08, wallH - 0.4, z - 0.08, x + 0.08, wallH - 0.32, z + 0.08);
+        const rotor = new THREE.Group();
+        for (let k2 = 0; k2 < 3; k2++) {
+          const blade = new THREE.Mesh(bladeGeo, fanMat);
+          blade.rotation.y = (k2 / 3) * Math.PI * 2;
+          blade.castShadow = true;
+          rotor.add(blade);
+        }
+        rotor.position.set(x, wallH - 0.37, z);
+        group.add(rotor);
+        fanParts.push(rotor);
+      }
+    }
+  }
+
   const solid = (b: MeshBuilder, m: THREE.Material, cast = true) => { if (!b.empty) mesh(b.build(), m, cast); };
+  solid(steps, mats.surface('concrete', { tint: 0xcfcabd, roughness: 0.85 }));
+  solid(pit, mats.plain(0x23211f, { roughness: 1 }), false);
+  solid(tubes, mats.plain(0xffffff, { roughness: 0.3, emissive: 0xfff6e0, emissiveIntensity: 1.6 }), false);
   // walls stop the camera: it comes in closer rather than look at the back of one
   const blockers: THREE.Object3D[] = [];
   const wall = (b: MeshBuilder, m: THREE.Material) => { if (!b.empty) blockers.push(mesh(b.build(), m)); };
   for (const [c, b] of wallBuilders) wall(b, mats.surface('plaster', { tint: c, roughness: 0.95, normalScale: 0.5 }));
   for (const [c, b] of dado) wall(b, mats.surface('plaster', { tint: c, roughness: 0.8, normalScale: 0.5 }));
+  if (!tallThings.empty) {
+    const unseen = mesh(tallThings.build(), mats.plain(0x000000), false);
+    unseen.visible = false;
+    blockers.push(unseen);
+  }
   solid(skirting, mats.plain(0x5a4a3c, { roughness: 0.7 }), false);
   solid(kerb, mats.plain(0x2a2826, { roughness: 0.9 }), false);
   solid(wood, mats.surface('wood', { tint: 0xf0c08a, roughness: 0.55 }));
@@ -302,8 +404,10 @@ export function buildInterior(width: number, height: number, elements: PlacedEle
   }
 
   return {
-    group, buildings: [], blockers, screens,
-    update() { /* nothing moves in a room */ },
+    group, buildings: [], blockers, screens, monitors,
+    update(time: number) {
+      for (const [i, rotor] of fanParts.entries()) rotor.rotation.y = time / 1000 * 7 + i; // ceiling fans turning
+    },
     dispose() {
       disposables.forEach((d) => d.dispose());
     },
