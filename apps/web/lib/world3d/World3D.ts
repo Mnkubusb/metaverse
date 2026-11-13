@@ -9,7 +9,8 @@ import type { ActorView, PlacedElement, SceneData } from './types';
 const SUN_DIR = new THREE.Vector3(-0.52, 0.74, 0.43).normalize(); // mid-afternoon, from the south-west
 const MOON_DIR = new THREE.Vector3(0.38, 0.8, 0.46).normalize();
 const ROOM_SUN = new THREE.Vector3(-0.22, 1, 0.42).normalize();      // ceiling light, a little from the front
-const MIN_DIST = 5.5, MAX_DIST = 30;
+const MIN_DIST = 3.2, MAX_DIST = 30;
+const MIN_PITCH = THREE.MathUtils.degToRad(7), MAX_PITCH = THREE.MathUtils.degToRad(72);
 
 /**
  * The 3D view of a space's outdoors: real building outlines, textured ground, sun and shadows,
@@ -20,21 +21,26 @@ const MIN_DIST = 5.5, MAX_DIST = 30;
 export class World3D {
   private renderer: THREE.WebGLRenderer;
   private scene = new THREE.Scene();
-  private camera = new THREE.PerspectiveCamera(32, 1, 0.5, 900);
+  private camera = new THREE.PerspectiveCamera(42, 1, 0.2, 900);
   private sun = new THREE.DirectionalLight(0xfff1dc, 3.1);
   private mats: Materials;
   private world: BuiltWorld | null = null;
   private room: BuiltInterior | null = null;
   private sky = new Sky();
   private hemi = new THREE.HemisphereLight(0xcfe4ff, 0x6b7a4a, 0.75);
-  private fog = new THREE.Fog(0xbfd3e2, 42, 150);
+  private fog = new THREE.Fog(0xbfd3e2, 38, 135);
   private sunDir = SUN_DIR;
   private factory = new CharacterFactory();
   private people = new Map<string, Character>();
   private focus = new THREE.Vector3();
   private hasFocus = false;
-  private dist = 12.5;
-  private distTarget = 12.5;
+  private dist = 8;
+  private distTarget = 8;
+  // third-person camera: how far round the player it has swung (0 = looking north) and how high it looks from
+  private yaw = 0;
+  private yawTarget = 0;
+  private pitch = THREE.MathUtils.degToRad(21);
+  private clearDist = Infinity; // how far back the camera can sit before something solid is in the way
   private width = 1;
   private height = 1;
   private marker: THREE.Mesh;
@@ -101,6 +107,12 @@ export class World3D {
     this.marker.visible = false;
     this.marker.renderOrder = 3;
     this.scene.add(this.marker);
+
+    // phones start a step down: their screens are dense and their GPUs small
+    if (typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches) {
+      this.quality = 1;
+      this.sun.shadow.mapSize.set(1024, 1024);
+    }
 
     this.factory.load().catch((err) => console.warn('characters failed to load', err));
   }
@@ -169,7 +181,7 @@ export class World3D {
       u.sunPosition!.value.copy(this.outdoorSun);
       u.rayleigh!.value = 1.7 + 1.6 * (1 - high);
       this.fog.color.setHex(0xe6c3a4).lerp(new THREE.Color(0xbfd3e2), high);
-      this.fog.near = 42; this.fog.far = 150;
+      this.fog.near = 38; this.fog.far = 135;
       this.scene.environmentIntensity = 0.35 + 0.2 * high;
       this.renderer.toneMappingExposure = 0.84 - 0.14 * high;
       glass.emissive.setHex(0x000000);
@@ -186,6 +198,10 @@ export class World3D {
     this.scene.fog = indoors ? null : this.fog;
     this.scene.background = indoors ? new THREE.Color(0x0c0d10) : null;
     this.sunDir = indoors ? ROOM_SUN : this.outdoorSun;
+    // rooms are seen from above their open side; outdoors the camera sits low behind the player
+    this.yaw = this.yawTarget = 0;
+    this.pitch = THREE.MathUtils.degToRad(indoors ? 42 : 21);
+    this.dist = this.distTarget = indoors ? 11 : 8;
     this.renderer.toneMappingExposure = 0.7;
     this.fog.color.setHex(0xbfd3e2);
     this.sun.intensity = indoors ? 1.25 : 3.1;
@@ -224,7 +240,7 @@ export class World3D {
     this.width = w;
     this.height = h;
     this.dpr = dpr;
-    this.renderer.setPixelRatio(Math.min(dpr, this.quality === 2 ? 2 : this.quality === 1 ? 1.25 : 1));
+    this.renderer.setPixelRatio(Math.min(dpr, this.quality === 2 ? 2 : this.quality === 1 ? 1.5 : 1));
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
@@ -235,6 +251,24 @@ export class World3D {
     this.dist = this.distTarget = dist;
     this.pitchOverride = THREE.MathUtils.degToRad(pitchDeg);
   }
+
+  /** Swings the camera round the player and tilts it; dx, dy in CSS pixels of drag. */
+  orbit(dx: number, dy: number) {
+    this.yawTarget -= dx * 0.0055;
+    this.yaw = this.yawTarget;
+    const lowest = this.indoors ? THREE.MathUtils.degToRad(32) : MIN_PITCH;
+    this.pitch = Math.min(MAX_PITCH, Math.max(lowest, this.pitch + dy * 0.004));
+    if (this.indoors) this.yawTarget = this.yaw = Math.max(-0.9, Math.min(0.9, this.yaw)); // rooms are open on one side only
+  }
+
+  /** Turns the camera by a step (keyboard). */
+  turn(angle: number) {
+    this.yawTarget += angle;
+    if (this.indoors) this.yawTarget = Math.max(-0.9, Math.min(0.9, this.yawTarget));
+  }
+
+  /** Which way the camera looks along the ground: 0 = north, PI/2 = west. Movement keys are relative to it. */
+  get heading() { return this.yaw; }
 
   zoomBy(factor: number) {
     this.distTarget = Math.min(MAX_DIST, Math.max(MIN_DIST, this.distTarget * factor));
@@ -255,7 +289,7 @@ export class World3D {
   /** CSS-pixel position of a point `h` tiles above the centre of tile (x, y). */
   project(x: number, y: number, h: number) {
     const v = this.tmp.set(x + 0.5, h, y + 0.5).project(this.camera);
-    return { x: (v.x * 0.5 + 0.5) * this.width, y: (-v.y * 0.5 + 0.5) * this.height, visible: v.z < 1 };
+    return { x: (v.x * 0.5 + 0.5) * this.width, y: (-v.y * 0.5 + 0.5) * this.height, visible: v.z > -1 && v.z < 1 };
   }
 
   /** The tile under a point of the canvas (CSS pixels from its top-left corner). */
@@ -278,13 +312,27 @@ export class World3D {
     const want = this.tmp.set(self.x + 0.5, 0, self.y + 0.5);
     if (!this.hasFocus || this.focus.distanceTo(want) > 12) { this.focus.copy(want); this.hasFocus = true; }
     else this.focus.lerp(want, 1 - Math.exp(-seconds * 7));
-    const zoom = (this.dist - MIN_DIST) / (MAX_DIST - MIN_DIST);
-    const pitch = this.pitchOverride ?? THREE.MathUtils.degToRad(27 + 31 * Math.pow(zoom, 0.7));
-    this.camera.position.set(this.focus.x, this.focus.y + Math.sin(pitch) * this.dist, this.focus.z + Math.cos(pitch) * this.dist);
-    this.camera.lookAt(this.focus.x, 0.55, this.focus.z);
+    this.yaw += (this.yawTarget - this.yaw) * (1 - Math.exp(-seconds * 10));
+    const pitch = this.pitchOverride ?? this.pitch;
+    // something solid between the player and the camera: come in closer (quickly), ease back out after
+    const back = this.tmp.set(Math.sin(this.yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(this.yaw) * Math.cos(pitch));
+    let clear = Infinity;
+    const blockers = this.pitchOverride === null ? this.world?.blockers : undefined;
+    if (blockers?.length) {
+      this.raycaster.set(new THREE.Vector3(this.focus.x, 0.8, this.focus.z), back.clone());
+      this.raycaster.far = this.dist + 0.5;
+      const hit = this.raycaster.intersectObjects(blockers, true)[0];
+      if (hit) clear = Math.max(1.3, hit.distance - 0.35);
+    }
+    const room = Math.min(clear, this.dist);
+    this.clearDist = room < this.clearDist || !isFinite(this.clearDist) ? room : this.clearDist + (room - this.clearDist) * Math.min(1, seconds * 4);
+    const dist = Math.min(this.dist, this.clearDist);
+    const flat = Math.cos(pitch) * dist;
+    this.camera.position.set(this.focus.x + Math.sin(this.yaw) * flat, Math.max(0.35, Math.sin(pitch) * dist + 0.7), this.focus.z + Math.cos(this.yaw) * flat);
+    this.camera.lookAt(this.focus.x, 0.85, this.focus.z);
 
     // sun shadows cover what the camera sees, snapped to shadow texels so edges don't crawl
-    const reach = Math.min(46, Math.max(16, this.dist * 1.55));
+    const reach = Math.min(46, Math.max(22, this.dist * 1.7));
     const cam = this.sun.shadow.camera;
     if (cam.right !== reach) {
       cam.left = -reach; cam.right = reach; cam.top = reach; cam.bottom = -reach;
@@ -292,7 +340,8 @@ export class World3D {
       cam.updateProjectionMatrix();
     }
     const texel = (reach * 2) / this.sun.shadow.mapSize.x;
-    const fx = Math.round(this.focus.x / texel) * texel, fz = Math.round((this.focus.z - reach * 0.25) / texel) * texel;
+    // centred a little ahead of the player, where most of the view is
+    const fx = Math.round((this.focus.x - Math.sin(this.yaw) * reach * 0.3) / texel) * texel, fz = Math.round((this.focus.z - Math.cos(this.yaw) * reach * 0.3) / texel) * texel;
     this.sun.target.position.set(fx, 0, fz);
     this.sun.position.set(fx + this.sunDir.x * 110, this.sunDir.y * 110, fz + this.sunDir.z * 110);
 
@@ -335,7 +384,7 @@ export class World3D {
     if (this.slow < 45) return;
     this.slow = 0;
     this.quality--;
-    this.renderer.setPixelRatio(Math.min(this.dpr, this.quality === 1 ? 1.25 : 1));
+    this.renderer.setPixelRatio(Math.min(this.dpr, this.quality === 1 ? 1.5 : 1));
     this.renderer.setSize(this.width, this.height, false);
     if (this.quality === 0) {
       this.sun.shadow.mapSize.set(1024, 1024);

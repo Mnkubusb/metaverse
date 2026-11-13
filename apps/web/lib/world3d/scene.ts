@@ -6,12 +6,15 @@ import type { SceneData, SceneProp } from './types';
 import { makeBike, makeCar } from './vehicles';
 
 const windTime = { value: 0 };
-const EXT = 44;          // ground continues this many tiles past the map edge, into the haze
+const EXT = 44;          // woodland continues this many tiles past the map edge
+const GROUND_EXT = 220;  // and bare ground far beyond that, lost in the haze before it ends
 const CHUNK = 32;        // trees are instanced per chunk so off-screen ones are culled
 
 export interface BuiltWorld {
   group: THREE.Group;
   buildings: BuiltBuilding[];
+  /** solid things the camera should not sit behind (gates, vehicles): it moves in closer instead */
+  blockers?: THREE.Object3D[];
   /** pools of lamplight on the ground, shown after dark */
   lampGlow?: THREE.Object3D;
   update(time: number): void;
@@ -149,7 +152,9 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
     } else if (k.startsWith('car-')) {
       const colour = k.endsWith('green') ? 0x2f7d59 : k.endsWith('gray') ? 0x9aa1a8 : 0xd4622a;
       const vertical = k.startsWith('car-v');
-      group.add(makeCar(mats, colour, pr.x + pr.w / 2, pr.y + pr.h - (vertical ? 1 : 0.5), !vertical, hash2(seed, 9) < 0.5));
+      const carGroup = makeCar(mats, colour, pr.x + pr.w / 2, pr.y + pr.h - (vertical ? 1 : 0.5), !vertical, hash2(seed, 9) < 0.5);
+      carGroup.userData.blocker = true;
+      group.add(carGroup);
     } else if (k === 'bike' || k.startsWith('scooter')) {
       const colour = k === 'scooter-red' ? 0xb73a34 : k === 'scooter-blue' ? 0x2f5fa8 : [0x1d1f22, 0x7b1e1e, 0x23405e][Math.floor(hash2(seed, 5) * 3)]!;
       group.add(makeBike(mats, colour, pr.x + 0.5, pr.y + 0.5, (hash2(seed, 6) - 0.5) * 0.3));
@@ -197,8 +202,8 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
   }
 
   // ---------------------------------------------------------------- ground
-  const gw = W + EXT * 2, gh = H + EXT * 2;
-  const ground = new THREE.PlaneGeometry(gw, gh, Math.round(gw / 2), Math.round(gh / 2));
+  const gw = W + GROUND_EXT * 2, gh = H + GROUND_EXT * 2;
+  const ground = new THREE.PlaneGeometry(gw, gh, Math.round(gw / 2.5), Math.round(gh / 2.5));
   ground.rotateX(-Math.PI / 2);
   ground.translate(W / 2, 0, H / 2);
   const gp = ground.attributes.position!, guv = ground.attributes.uv!;
@@ -266,6 +271,8 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
   addFlat(water, waterMat);
   disposables.push(waterMat);
 
+  const blockers: THREE.Object3D[] = [];
+  group.traverse((o) => { if (o.userData.blocker) blockers.push(o); });
   const addSolid = (b: MeshBuilder, m: THREE.Material, cast = true) => {
     if (b.empty) return;
     const geo = b.build();
@@ -284,6 +291,7 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
   addSolid(hedge, mats.surface('lawn', { tint: 0x9fc48a, roughness: 1 }));
   addSolid(binGreen, mats.plain(0x2f6b4a, { roughness: 0.6 }));
   addSolid(gate, mats.surface('plaster', { tint: 0xb4514a, roughness: 0.85 }));
+  if (!gate.empty) blockers.push(group.children[group.children.length - 1]!);
   for (const [b, colour] of [[canopyBlue, 0x4e78a8], [canopyRed, 0xb04a3c]] as const) {
     if (b.empty) continue;
     const m = new THREE.MeshStandardMaterial({ color: colour, roughness: 0.5, metalness: 0.3, transparent: true, opacity: 0.42, depthWrite: false });
@@ -365,6 +373,7 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
   return {
     group,
     buildings,
+    blockers,
     lampGlow,
     update(time: number) {
       const dt = Math.min(0.1, (time - lastT) / 1000);

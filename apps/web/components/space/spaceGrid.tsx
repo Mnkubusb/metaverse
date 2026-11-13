@@ -550,6 +550,10 @@ const SpaceGrid = ({ id }: { id: string }) => {
         setShowMinimap((v) => !v);
         return;
       }
+      if ((e.key.toLowerCase() === 'q' || e.key.toLowerCase() === 'r') && worldRef.current) {
+        worldRef.current.turn(e.key.toLowerCase() === 'q' ? Math.PI / 4 : -Math.PI / 4);
+        return;
+      }
       if (e.key.toLowerCase() === 'v' && !e.repeat) {
         toggleViewRef.current();
         return;
@@ -810,23 +814,39 @@ const SpaceGrid = ({ id }: { id: string }) => {
       const arrived = lag < 0.08 && self.speed < 0.4;
       const held = heldRef.current;
       const pace = shiftRef.current || pathRef.current.length > 10 ? RUN_SPEED : WALK_SPEED;
-      // two perpendicular keys held: alternate between them (a little quicker) so the walk is a true diagonal
-      const second = held[0] ? held.find((d) => (DIR_DELTA[d][0] === 0) !== (DIR_DELTA[held[0]!][0] === 0)) : undefined;
+      // Keys and the joystick are relative to the screen; in 3D the camera can be swung round, so
+      // "up" means away from the camera. The wish is turned into one grid direction, or two taken
+      // alternately (a little quicker) so the walk is a true diagonal.
+      const yaw = view3d ? worldRef.current?.heading ?? 0 : 0;
+      const toGrid = (sx: number, sy: number): [Direction, Direction | undefined] | null => {
+        if (!sx && !sy) return null;
+        const wx = Math.cos(yaw) * sx - Math.sin(yaw) * sy, wy = -Math.sin(yaw) * sx - Math.cos(yaw) * sy;
+        const dx: Direction = wx > 0 ? 'right' : 'left', dy: Direction = wy > 0 ? 'down' : 'up';
+        const ax = Math.abs(wx), ay = Math.abs(wy);
+        if (ax > ay * 2.41) return [dx, undefined];
+        if (ay > ax * 2.41) return [dy, undefined];
+        return ax >= ay ? [dx, dy] : [dy, dx];
+      };
+      const SCREEN: Record<Direction, [number, number]> = { up: [0, 1], down: [0, -1], left: [-1, 0], right: [1, 0] };
+      const has = (d: Direction) => (held.includes(d) ? 1 : 0);
+      const wish = toGrid(has('right') - has('left'), has('up') - has('down'))
+        ?? (touchDirRef.current ? toGrid(...SCREEN[touchDirRef.current]) : null);
+      const second = wish?.[1];
       const diagonal = !!second && tapsRef.current.length === 0;
       const stepMs = (1000 / pace) * (diagonal ? Math.SQRT1_2 : 1);
       const canStep = lag < 1.15 && now - lastStepRef.current >= stepMs;
       let manual: Direction | undefined;
       if (canStep) {
-        manual = tapsRef.current.shift();
-        if (!manual && held[0]) manual = diagonal && lastDirRef.current === held[0] ? second : held[0];
-        if (!manual) manual = touchDirRef.current ?? undefined;
+        const tap = tapsRef.current.shift();
+        manual = tap ? toGrid(...SCREEN[tap])?.[0] : undefined;
+        if (!manual && wish) manual = diagonal && lastDirRef.current === wish[0] ? second : wish[0];
       }
       let dir = manual ?? (canStep ? pathRef.current.shift() : undefined);
       if (dir) {
         let [dx, dy] = DIR_DELTA[dir];
         if (!isWalkable(self.x + dx, self.y + dy) && diagonal && manual) {
           // one half of the diagonal is blocked: slide along the wall with the other half
-          const other = dir === held[0] ? second! : held[0]!;
+          const other = dir === wish![0] ? second! : wish![0];
           if (isWalkable(self.x + DIR_DELTA[other][0], self.y + DIR_DELTA[other][1])) { dir = other; [dx, dy] = DIR_DELTA[dir]; }
         }
         const nx = self.x + dx, ny = self.y + dy;
@@ -906,7 +926,8 @@ const SpaceGrid = ({ id }: { id: string }) => {
         world.frame(now, dt, { x: views[0]!.x, y: views[0]!.y }, views);
         anchor = (a: Actor) => {
           const p = world.project(a.seat ? a.seat.x : a.rx, a.seat ? a.seat.y : a.ry, a.seat ? 0.86 : 1.1);
-          return { cx: Math.round(p.x), top: Math.round(p.y) + 8 };
+          // behind the camera: park the label off-screen
+          return p.visible ? { cx: Math.round(p.x), top: Math.round(p.y) + 8 } : { cx: -9999, top: -9999 };
         };
         actorList.forEach((a) => drawName(ctx, a));
         const speakers: [string, Actor][] = [[selfId, self], ...othersRef.current.entries()];
@@ -1110,6 +1131,8 @@ const SpaceGrid = ({ id }: { id: string }) => {
 
   // --- tap / click to walk ------------------------------------------------------------------
   const pressRef = useRef<{ x: number; y: number; id: number } | null>(null);
+  const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const draggedRef = useRef(false);
   const walkToTileRef = useRef<(x: number, y: number) => void>(() => undefined);
   const walkTo = useCallback((clientX: number, clientY: number) => {
     const canvas = canvasRef.current, self = selfRef.current;
@@ -1193,7 +1216,7 @@ const SpaceGrid = ({ id }: { id: string }) => {
           </p>
           {!touch && (
             <p className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-white/60">
-              {([['WASD', 'walk'], ['Shift', 'run'], ['Enter', 'chat'], ['1–6', 'emote'], ['E', 'use'], ['M', 'map'], ...(view3d ? [['Scroll', 'zoom']] : [])] as string[][]).map(([k, label]) => (
+              {([['WASD', 'walk'], ['Shift', 'run'], ['Enter', 'chat'], ['1–6', 'emote'], ['E', 'use'], ['M', 'map'], ...(view3d ? [['Drag', 'look'], ['Scroll', 'zoom']] : [])] as string[][]).map(([k, label]) => (
                 <span key={k} className="flex items-center gap-1">
                   <kbd className="rounded bg-white/10 px-1 py-px font-sans text-[10px] font-bold text-white/85 shadow-[inset_0_-1px_0_rgb(255_255_255/0.12)]">{k}</kbd>{label}
                 </span>
@@ -1408,11 +1431,35 @@ const SpaceGrid = ({ id }: { id: string }) => {
         style={{ imageRendering: view3d ? "auto" : "pixelated", touchAction: "none" }}
         onWheel={(e) => worldRef.current?.zoomBy(e.deltaY > 0 ? 1.1 : 1 / 1.1)}
         // a tap (or click) that didn't drag walks there
-        onPointerDown={(e) => { pressRef.current = { x: e.clientX, y: e.clientY, id: e.pointerId }; }}
+        // a tap (or click) that didn't drag walks there; in 3D a drag looks around and a pinch zooms
+        onPointerDown={(e) => {
+          pressRef.current = { x: e.clientX, y: e.clientY, id: e.pointerId };
+          pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+          draggedRef.current = pointersRef.current.size > 1;
+          e.currentTarget.setPointerCapture(e.pointerId);
+        }}
+        onPointerMove={(e) => {
+          const pts = pointersRef.current, prev = pts.get(e.pointerId), world = worldRef.current;
+          if (!prev || !world) return;
+          if (pts.size === 1) {
+            const p = pressRef.current;
+            if (draggedRef.current || (p && Math.hypot(e.clientX - p.x, e.clientY - p.y) >= 10)) {
+              draggedRef.current = true;
+              world.orbit(e.clientX - prev.x, e.clientY - prev.y);
+            }
+          } else if (pts.size === 2) {
+            const other = [...pts.entries()].find(([id]) => id !== e.pointerId)![1];
+            const before = Math.hypot(prev.x - other.x, prev.y - other.y), after = Math.hypot(e.clientX - other.x, e.clientY - other.y);
+            if (before > 0 && after > 0) world.zoomBy(before / after);
+          }
+          pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        }}
+        onPointerCancel={(e) => { pointersRef.current.delete(e.pointerId); pressRef.current = null; }}
         onPointerUp={(e) => {
           const p = pressRef.current;
           pressRef.current = null;
-          if (p && p.id === e.pointerId && Math.hypot(e.clientX - p.x, e.clientY - p.y) < 10) walkTo(e.clientX, e.clientY);
+          pointersRef.current.delete(e.pointerId);
+          if (!draggedRef.current && p && p.id === e.pointerId && Math.hypot(e.clientX - p.x, e.clientY - p.y) < 10) walkTo(e.clientX, e.clientY);
         }}
       />
     </div>
