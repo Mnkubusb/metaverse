@@ -198,10 +198,10 @@ export class World3D {
     this.scene.fog = indoors ? null : this.fog;
     this.scene.background = indoors ? new THREE.Color(0x0c0d10) : null;
     this.sunDir = indoors ? ROOM_SUN : this.outdoorSun;
-    // rooms are seen from above their open side; outdoors the camera sits low behind the player
-    this.yaw = this.yawTarget = 0;
-    this.pitch = THREE.MathUtils.degToRad(indoors ? 42 : 21);
-    this.dist = this.distTarget = indoors ? 11 : 8;
+    // the camera keeps facing the way it was; rooms are seen from a little higher and closer
+    this.pitch = THREE.MathUtils.degToRad(indoors ? 34 : 21);
+    this.dist = this.distTarget = indoors ? 7 : 8;
+    this.clearDist = Infinity;
     this.renderer.toneMappingExposure = 0.7;
     this.fog.color.setHex(0xbfd3e2);
     this.sun.intensity = indoors ? 1.25 : 3.1;
@@ -256,15 +256,12 @@ export class World3D {
   orbit(dx: number, dy: number) {
     this.yawTarget -= dx * 0.0055;
     this.yaw = this.yawTarget;
-    const lowest = this.indoors ? THREE.MathUtils.degToRad(32) : MIN_PITCH;
-    this.pitch = Math.min(MAX_PITCH, Math.max(lowest, this.pitch + dy * 0.004));
-    if (this.indoors) this.yawTarget = this.yaw = Math.max(-0.9, Math.min(0.9, this.yaw)); // rooms are open on one side only
+    this.pitch = Math.min(MAX_PITCH, Math.max(MIN_PITCH, this.pitch + dy * 0.004));
   }
 
   /** Turns the camera by a step (keyboard). */
   turn(angle: number) {
     this.yawTarget += angle;
-    if (this.indoors) this.yawTarget = Math.max(-0.9, Math.min(0.9, this.yawTarget));
   }
 
   /** Which way the camera looks along the ground: 0 = north, PI/2 = west. Movement keys are relative to it. */

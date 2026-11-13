@@ -269,6 +269,7 @@ const SpaceGrid = ({ id }: { id: string }) => {
   const lastDirRef = useRef<Direction>('down');
   const paceRef = useRef(WALK_SPEED);
   const shiftRef = useRef(false);
+  const stepMixRef = useRef<[number, number]>([0, 0]);
   const bubblesRef = useRef<Map<string, { text: string; until: number }>>(new Map());
   // history loaded on join shouldn't pop up as bubbles
   const chatSeenRef = useRef(chat.length);
@@ -815,40 +816,59 @@ const SpaceGrid = ({ id }: { id: string }) => {
       const held = heldRef.current;
       const pace = shiftRef.current || pathRef.current.length > 10 ? RUN_SPEED : WALK_SPEED;
       // Keys and the joystick are relative to the screen; in 3D the camera can be swung round, so
-      // "up" means away from the camera. The wish is turned into one grid direction, or two taken
-      // alternately (a little quicker) so the walk is a true diagonal.
+      // "up" means away from the camera, whichever way that is on the map. The wish is a direction
+      // on the ground; steps along the grid's two axes are mixed in proportion to it (as a line is
+      // drawn on a grid), so the player heads exactly where the camera points, not to the nearest of
+      // eight directions.
       const yaw = view3d ? worldRef.current?.heading ?? 0 : 0;
-      const toGrid = (sx: number, sy: number): [Direction, Direction | undefined] | null => {
+      const toWorld = (sx: number, sy: number): [number, number] | null => {
         if (!sx && !sy) return null;
-        const wx = Math.cos(yaw) * sx - Math.sin(yaw) * sy, wy = -Math.sin(yaw) * sx - Math.cos(yaw) * sy;
-        const dx: Direction = wx > 0 ? 'right' : 'left', dy: Direction = wy > 0 ? 'down' : 'up';
-        const ax = Math.abs(wx), ay = Math.abs(wy);
-        if (ax > ay * 2.41) return [dx, undefined];
-        if (ay > ax * 2.41) return [dy, undefined];
-        return ax >= ay ? [dx, dy] : [dy, dx];
+        let wx = Math.cos(yaw) * sx - Math.sin(yaw) * sy, wy = -Math.sin(yaw) * sx - Math.cos(yaw) * sy;
+        // within a few degrees of an axis: straight along it, so corridors don't cause sidesteps
+        if (Math.abs(wx) < Math.abs(wy) * 0.14) wx = 0;
+        if (Math.abs(wy) < Math.abs(wx) * 0.14) wy = 0;
+        const len = Math.hypot(wx, wy);
+        return [wx / len, wy / len];
       };
       const SCREEN: Record<Direction, [number, number]> = { up: [0, 1], down: [0, -1], left: [-1, 0], right: [1, 0] };
       const has = (d: Direction) => (held.includes(d) ? 1 : 0);
-      const wish = toGrid(has('right') - has('left'), has('up') - has('down'))
-        ?? (touchDirRef.current ? toGrid(...SCREEN[touchDirRef.current]) : null);
-      const second = wish?.[1];
-      const diagonal = !!second && tapsRef.current.length === 0;
-      const stepMs = (1000 / pace) * (diagonal ? Math.SQRT1_2 : 1);
+      const wish = toWorld(has('right') - has('left'), has('up') - has('down'))
+        ?? (touchDirRef.current ? toWorld(...SCREEN[touchDirRef.current]) : null);
+      const mix = wish ? Math.abs(wish[0]) + Math.abs(wish[1]) : 1; // grid steps per tile of straight-line travel
+      const stepMs = 1000 / pace / (tapsRef.current.length ? 1 : mix);
       const canStep = lag < 1.15 && now - lastStepRef.current >= stepMs;
+      const along = (w: [number, number], axis: 0 | 1): Direction => (axis === 0 ? (w[0] > 0 ? 'right' : 'left') : (w[1] > 0 ? 'down' : 'up'));
+      const free = (d: Direction) => isWalkable(self.x + DIR_DELTA[d][0], self.y + DIR_DELTA[d][1]);
       let manual: Direction | undefined;
+      if (!wish) stepMixRef.current = [0, 0];
       if (canStep) {
         const tap = tapsRef.current.shift();
-        manual = tap ? toGrid(...SCREEN[tap])?.[0] : undefined;
-        if (!manual && wish) manual = diagonal && lastDirRef.current === wish[0] ? second : wish[0];
-      }
-      let dir = manual ?? (canStep ? pathRef.current.shift() : undefined);
-      if (dir) {
-        let [dx, dy] = DIR_DELTA[dir];
-        if (!isWalkable(self.x + dx, self.y + dy) && diagonal && manual) {
-          // one half of the diagonal is blocked: slide along the wall with the other half
-          const other = dir === wish![0] ? second! : wish![0];
-          if (isWalkable(self.x + DIR_DELTA[other][0], self.y + DIR_DELTA[other][1])) { dir = other; [dx, dy] = DIR_DELTA[dir]; }
+        const tapped = tap && toWorld(...SCREEN[tap]);
+        if (tapped) manual = along(tapped, Math.abs(tapped[0]) >= Math.abs(tapped[1]) ? 0 : 1);
+        else if (wish) {
+          const acc = stepMixRef.current;
+          acc[0] += Math.abs(wish[0]) / mix;
+          acc[1] += Math.abs(wish[1]) / mix;
+          const axis: 0 | 1 = acc[0] >= acc[1] ? 0 : 1;
+          acc[axis] -= 1;
+          manual = along(wish, axis);
+          if (!free(manual)) {
+            const other = wish[1 - axis] ? along(wish, (1 - axis) as 0 | 1) : undefined;
+            if (other && free(other)) manual = other; // slide along the wall with the other half of the wish
+            else if (!other) {
+              // something small in the way (a desk, a notice board): step round it if the way past is clear
+              const [fx, fy] = DIR_DELTA[manual];
+              const sides: Direction[] = fx ? ['up', 'down'] : ['left', 'right'];
+              if (sides[1] === lastDirRef.current) sides.reverse();
+              const round = sides.find((sd) => free(sd) && isWalkable(self.x + DIR_DELTA[sd][0] + fx, self.y + DIR_DELTA[sd][1] + fy));
+              if (round) manual = round;
+            }
+          }
         }
+      }
+      const dir = manual ?? (canStep ? pathRef.current.shift() : undefined);
+      if (dir) {
+        const [dx, dy] = DIR_DELTA[dir];
         const nx = self.x + dx, ny = self.y + dy;
         if (isWalkable(nx, ny)) {
           self.x = nx;
@@ -1183,6 +1203,7 @@ const SpaceGrid = ({ id }: { id: string }) => {
   useEffect(() => {
     if (window.location.hostname !== 'localhost') return;
     (window as unknown as { __walkToTile?: (x: number, y: number) => void }).__walkToTile = (x, y) => walkToTileRef.current(x, y);
+    (window as unknown as { __self?: () => unknown }).__self = () => selfRef.current && ({ x: selfRef.current.x, y: selfRef.current.y, rx: selfRef.current.rx, ry: selfRef.current.ry, area: areaRef.current, yaw: worldRef.current?.heading ?? null });
   }, []);
 
   if (error) return (

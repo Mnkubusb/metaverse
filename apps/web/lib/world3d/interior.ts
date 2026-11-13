@@ -80,7 +80,7 @@ export function buildInterior(width: number, height: number, elements: PlacedEle
   };
   /** An upright picture (the element's own art) on a plane facing south. */
   const picture = (img: string, x0: number, x1: number, y0: number, y1: number, z: number, lit = 0) => {
-    const m = new THREE.MeshStandardMaterial({ map: sprite(img), alphaTest: 0.5, roughness: 0.7, emissive: lit ? 0xffffff : 0x000000, emissiveMap: lit ? sprite(img) : null, emissiveIntensity: lit });
+    const m = new THREE.MeshStandardMaterial({ map: sprite(img), alphaTest: 0.5, roughness: 0.7, side: THREE.DoubleSide, emissive: lit ? 0xffffff : 0x000000, emissiveMap: lit ? sprite(img) : null, emissiveIntensity: lit });
     disposables.push(m);
     const o = mesh(new THREE.PlaneGeometry(x1 - x0, y1 - y0), m, false);
     o.position.set((x0 + x1) / 2, (y0 + y1) / 2, z);
@@ -265,8 +265,11 @@ export function buildInterior(width: number, height: number, elements: PlacedEle
   }
 
   const solid = (b: MeshBuilder, m: THREE.Material, cast = true) => { if (!b.empty) mesh(b.build(), m, cast); };
-  for (const [c, b] of wallBuilders) solid(b, mats.surface('plaster', { tint: c, roughness: 0.95, normalScale: 0.5 }));
-  for (const [c, b] of dado) solid(b, mats.surface('plaster', { tint: c, roughness: 0.8, normalScale: 0.5 }));
+  // walls stop the camera: it comes in closer rather than look at the back of one
+  const blockers: THREE.Object3D[] = [];
+  const wall = (b: MeshBuilder, m: THREE.Material) => { if (!b.empty) blockers.push(mesh(b.build(), m)); };
+  for (const [c, b] of wallBuilders) wall(b, mats.surface('plaster', { tint: c, roughness: 0.95, normalScale: 0.5 }));
+  for (const [c, b] of dado) wall(b, mats.surface('plaster', { tint: c, roughness: 0.8, normalScale: 0.5 }));
   solid(skirting, mats.plain(0x5a4a3c, { roughness: 0.7 }), false);
   solid(kerb, mats.plain(0x2a2826, { roughness: 0.9 }), false);
   solid(wood, mats.surface('wood', { tint: 0xf0c08a, roughness: 0.55 }));
@@ -299,7 +302,7 @@ export function buildInterior(width: number, height: number, elements: PlacedEle
   }
 
   return {
-    group, buildings: [], screens,
+    group, buildings: [], blockers, screens,
     update() { /* nothing moves in a room */ },
     dispose() {
       disposables.forEach((d) => d.dispose());
