@@ -3,7 +3,8 @@ import { BuiltBuilding, buildBuilding, signTexture } from './buildings';
 import { FlatBuilder, MeshBuilder, Pt, hash2, noise2 } from './geometry';
 import { Materials } from './materials';
 import type { SceneData, SceneProp } from './types';
-import { makeBike, makeCar } from './vehicles';
+import { hasModel, placeModels, type ModelProp } from './models';
+import { makeBike } from './vehicles';
 
 const windTime = { value: 0 };
 const EXT = 44;          // woodland continues this many tiles past the map edge
@@ -118,6 +119,7 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
   const hedge = new MeshBuilder(), binGreen = new MeshBuilder(), gate = new MeshBuilder();
   const canopyBlue = new MeshBuilder(), canopyRed = new MeshBuilder();
   const sprites: SceneProp[] = [];
+  const modelProps: ModelProp[] = [];
   const boards: { text: string; x: number; z: number; w: number; h: number; y: number; bg?: string }[] = [];
   const lampSpots: Pt[] = [];
 
@@ -149,12 +151,8 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
         metal.box(lx - 0.025, 0, z + 0.12, lx + 0.025, 0.25, z + 0.16);
         metal.box(lx - 0.025, 0.22, z - 0.26, lx + 0.025, 0.25, z + 0.16);
       }
-    } else if (k.startsWith('car-')) {
-      const colour = k.endsWith('green') ? 0x2f7d59 : k.endsWith('gray') ? 0x9aa1a8 : 0xd4622a;
-      const vertical = k.startsWith('car-v');
-      const carGroup = makeCar(mats, colour, pr.x + pr.w / 2, pr.y + pr.h - (vertical ? 1 : 0.5), !vertical, hash2(seed, 9) < 0.5);
-      carGroup.userData.blocker = true;
-      group.add(carGroup);
+    } else if (hasModel(k)) {
+      modelProps.push({ key: k, x: pr.x, y: pr.y, w: pr.w, h: pr.h, seed: Math.abs(seed) });
     } else if (k === 'bike' || k.startsWith('scooter')) {
       const colour = k === 'scooter-red' ? 0xb73a34 : k === 'scooter-blue' ? 0x2f5fa8 : [0x1d1f22, 0x7b1e1e, 0x23405e][Math.floor(hash2(seed, 5) * 3)]!;
       group.add(makeBike(mats, colour, pr.x + 0.5, pr.y + 0.5, (hash2(seed, 6) - 0.5) * 0.3));
@@ -369,6 +367,8 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
     disposables.push(geo, tex, m);
   }
 
+  const models = placeModels(modelProps, group, blockers);
+
   let lastT = 0;
   return {
     group,
@@ -382,8 +382,10 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
       n.offset.x += dt * 0.012;
       n.offset.y += dt * 0.02;
       windTime.value = time / 1000;
+      models.update(dt);
     },
     dispose() {
+      models.dispose();
       disposables.forEach((d) => d.dispose());
       group.traverse((o) => {
         const mesh = o as THREE.Mesh;

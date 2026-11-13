@@ -316,8 +316,9 @@ export class World3D {
     }
   }
 
-  greet(id: string, now: number) {
-    this.people.get(id)?.greet(now);
+  /** Has a player act out an emote (wave, laugh, thumbs-up ...). */
+  emote(id: string, kind: string, now: number) {
+    this.people.get(id)?.emote(kind, now);
   }
 
   /** CSS-pixel position of a point `h` tiles above the centre of tile (x, y). */

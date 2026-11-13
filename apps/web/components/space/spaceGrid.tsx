@@ -510,7 +510,7 @@ const SpaceGrid = ({ id }: { id: string }) => {
   useEffect(() => {
     const emoji = lastEmote && emojiFor(lastEmote.emote);
     if (emoji) emotesRef.current.set(lastEmote.userId, { emoji, start: performance.now() });
-    if (lastEmote?.emote === 'wave') worldRef.current?.greet(lastEmote.userId, performance.now());
+    if (lastEmote) worldRef.current?.emote(lastEmote.userId, lastEmote.emote, performance.now());
   }, [lastEmote]);
 
   // Private spaces can only be shared by the owner (the link carries the invite code)

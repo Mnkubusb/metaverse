@@ -8,6 +8,8 @@ All CC0 1.0 (public domain); no attribution required, listed for provenance.
   Asphalt012 desaturated and flattened.
 - `chars/*.glb`: rigged, animated characters by [Quaternius](https://quaternius.com), downloaded from
   poly.pizza (Casual Character, Hoodie Character, Animated Woman).
+- `models/*.glb`: props from poly.pizza: cow, deer, boat, locomotive and carriage, market stands, rock, cars and
+  SUV by [Quaternius](https://quaternius.com); fountain by Isa Lousberg.
 - `avatars/*.png`: portraits of those characters in each avatar's colours, rendered with
   `lib/world3d/characters.ts` (five walking frames on the first row, standing on the second).
 

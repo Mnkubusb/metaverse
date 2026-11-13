@@ -45,6 +45,7 @@ export function lookFor(avatar: string): Look {
   return avatar.includes('WalkAnimations') ? DEFAULT_LOOK : all[Math.abs(h) % all.length]!;
 }
 
+const GESTURE_SECONDS: Record<string, number> = { 'thumbs-up': 2, think: 2.8, laugh: 2.2, party: 2.5, heart: 2.4 };
 const TMP_AXIS = new THREE.Vector3(), TMP_Q1 = new THREE.Quaternion(), TMP_Q2 = new THREE.Quaternion(), TMP_Q3 = new THREE.Quaternion();
 /** Turns a bone by `angle` about a world-space axis, whatever its own rest orientation. */
 function bend(bone: THREE.Object3D, axis: THREE.Vector3, angle: number) {
@@ -74,6 +75,8 @@ export class Character {
   private waveUntil = 0;
   private ring: THREE.Mesh | null = null;
   private legs: { thigh: THREE.Object3D; shin: THREE.Object3D }[] = [];
+  private bones: Record<string, THREE.Object3D | undefined> = {};
+  private gesture: { kind: string; start: number } | null = null;
 
   constructor(readonly avatar: string, loaded: Loaded, look: Look) {
     const model = cloneSkinned(loaded.scene);
@@ -110,6 +113,7 @@ export class Character {
       const thigh = model.getObjectByName(`UpperLeg${side}`), shin = model.getObjectByName(`LowerLeg${side}`);
       if (thigh && shin) this.legs.push({ thigh, shin });
     }
+    for (const name of ['UpperArmL', 'UpperArmR', 'LowerArmL', 'LowerArmR', 'Head', 'Torso']) this.bones[name] = model.getObjectByName(name);
     this.group.add(model);
 
     this.mixer = new THREE.AnimationMixer(model);
@@ -140,11 +144,66 @@ export class Character {
     this.group.add(this.ring);
   }
 
-  greet(now: number) {
-    if (!this.wave) return;
-    this.waveUntil = now + 1600;
-    this.wave.reset().setLoop(THREE.LoopOnce, 1).fadeIn(0.15).play();
-    this.wave.clampWhenFinished = false;
+  /** Acts out an emote: a wave from the model's own clip, the others as gestures posed on the skeleton. */
+  emote(kind: string, now: number) {
+    if (kind === 'wave' && this.wave) {
+      this.waveUntil = now + 1600;
+      this.wave.reset().setLoop(THREE.LoopOnce, 1).fadeIn(0.15).play();
+      this.wave.clampWhenFinished = false;
+      return;
+    }
+    this.gesture = { kind, start: now };
+  }
+
+  /** Poses arms, head and torso for the running gesture; returns how high the feet are off the ground. */
+  private applyGesture(now: number) {
+    const g = this.gesture;
+    if (!g) return 0;
+    const t = (now - g.start) / 1000, length = GESTURE_SECONDS[g.kind] ?? 2.2;
+    if (t >= length) { this.gesture = null; return 0; }
+    // ease in over a quarter second, out over the last 0.35 s
+    const e = Math.min(1, t / 0.25, (length - t) / 0.35);
+    const k = e * e * (3 - 2 * e);
+    this.group.updateMatrixWorld(true);
+    const q = this.group.getWorldQuaternion(TMP_Q1);
+    const X = new THREE.Vector3(1, 0, 0).applyQuaternion(q), Y = new THREE.Vector3(0, 1, 0), Z = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
+    const b = this.bones;
+    const turn = (name: string, axis: THREE.Vector3, angle: number) => { const bone = b[name]; if (bone) bend(bone, axis, angle * k); };
+    let hop = 0;
+    switch (g.kind) {
+      case 'thumbs-up':
+        turn('UpperArmR', X, -1.15); turn('UpperArmR', Z, -0.25); turn('LowerArmR', X, -0.85);
+        turn('Head', X, 0.12 * Math.sin(t * 7));
+        break;
+      case 'think':
+        turn('UpperArmR', X, -0.75); turn('LowerArmR', X, -2.05); turn('LowerArmR', Y, 0.5);
+        turn('Head', X, 0.16); turn('Head', Z, 0.14 + 0.05 * Math.sin(t * 2.2));
+        break;
+      case 'laugh': {
+        const shake = Math.sin(t * 19) * 0.07;
+        turn('Torso', X, -0.2 + shake); turn('Head', X, -0.3 + shake);
+        turn('UpperArmR', Z, -0.45); turn('UpperArmL', Z, 0.45);
+        turn('LowerArmR', X, -1.2); turn('LowerArmL', X, -1.2);
+        hop = Math.abs(Math.sin(t * 9.5)) * 0.025 * k;
+        break;
+      }
+      case 'party': {
+        const swing = Math.sin(t * 9) * 0.3;
+        turn('UpperArmR', Z, -2.55 + swing); turn('UpperArmL', Z, 2.55 + swing);
+        turn('LowerArmR', Z, -0.3); turn('LowerArmL', Z, 0.3);
+        turn('Head', X, -0.2);
+        hop = Math.abs(Math.sin(t * Math.PI * 2.4)) * 0.2 * k;
+        break;
+      }
+      case 'heart':
+        turn('UpperArmR', X, -1.0); turn('UpperArmL', X, -1.0);
+        turn('UpperArmR', Y, 0.55); turn('UpperArmL', Y, -0.55);
+        turn('LowerArmR', X, -1.25); turn('LowerArmL', X, -1.25);
+        turn('LowerArmR', Y, 0.75); turn('LowerArmL', Y, -0.75);
+        turn('Head', Z, 0.12 * Math.sin(t * 3));
+        break;
+    }
+    return hop;
   }
 
   update(dt: number, now: number, v: ActorView) {
@@ -184,6 +243,7 @@ export class Character {
         bend(shin, axis, 1.42 * this.sit);
       }
     }
+    this.group.position.y += this.applyGesture(now);
   }
 
   dispose() {
