@@ -10,6 +10,8 @@ const SUN_DIR = new THREE.Vector3(-0.52, 0.74, 0.43).normalize(); // mid-afterno
 const MOON_DIR = new THREE.Vector3(0.38, 0.8, 0.46).normalize();
 const ROOM_SUN = new THREE.Vector3(-0.22, 1, 0.42).normalize();      // ceiling light, a little from the front
 const MIN_DIST = 3.2, MAX_DIST = 30;
+// most pixels drawn per CSS pixel at each quality step (a 2x screen at full 2x costs four times the fill for little gain)
+const QUALITY_DPR = [1, 1.25, 1.5];
 const MIN_PITCH = THREE.MathUtils.degToRad(7), MAX_PITCH = THREE.MathUtils.degToRad(72);
 
 /**
@@ -46,6 +48,7 @@ export class World3D {
   private shownAll: THREE.Mesh[] = [];
   private shownTex: THREE.VideoTexture | null = null;
   private shownSize = { w: 1, h: 1 };
+  private compiledParts = -1;
   private clearDist = Infinity; // how far back the camera can sit before something solid is in the way
   private width = 1;
   private height = 1;
@@ -300,7 +303,7 @@ export class World3D {
     this.width = w;
     this.height = h;
     this.dpr = dpr;
-    this.renderer.setPixelRatio(Math.min(dpr, this.quality === 2 ? 2 : this.quality === 1 ? 1.5 : 1));
+    this.renderer.setPixelRatio(Math.min(dpr, QUALITY_DPR[this.quality]!));
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
@@ -313,7 +316,8 @@ export class World3D {
   }
 
   /** Swings the camera round the player and tilts it; dx, dy in CSS pixels of drag. */
-  orbit(dx: number, dy: number) {
+  orbit(dx: number, dy: number, sensitivity = 1) {
+    dx *= sensitivity; dy *= sensitivity;
     this.yawTarget -= dx * 0.0055;
     this.yaw = this.yawTarget;
     this.pitch = Math.min(MAX_PITCH, Math.max(MIN_PITCH, this.pitch + dy * 0.004));
@@ -323,6 +327,9 @@ export class World3D {
   turn(angle: number) {
     this.yawTarget += angle;
   }
+
+  /** Where the camera is, for tests that measure how steadily it moves. */
+  get cameraPosition(): [number, number, number] { return [this.camera.position.x, this.camera.position.y, this.camera.position.z]; }
 
   /** Which way the camera looks along the ground: 0 = north, PI/2 = west. Movement keys are relative to it. */
   get heading() { return this.yaw; }
@@ -369,10 +376,10 @@ export class World3D {
     this.dist += (this.distTarget - this.dist) * (1 - Math.exp(-seconds * 9));
     const want = this.tmp.set(self.x + 0.5, 0, self.y + 0.5);
     if (!this.hasFocus || this.focus.distanceTo(want) > 12) { this.focus.copy(want); this.hasFocus = true; }
-    else this.focus.lerp(want, 1 - Math.exp(-seconds * 7));
+    else this.focus.lerp(want, 1 - Math.exp(-seconds * 12));
     this.yaw += (this.yawTarget - this.yaw) * (1 - Math.exp(-seconds * 10));
     const pitch = this.pitchOverride ?? this.pitch;
-    // something solid between the player and the camera: come in closer (quickly), ease back out after
+    // something solid between the player and the camera: come in closer (quickly, but not in one jump), ease back out after
     const back = this.tmp.set(Math.sin(this.yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(this.yaw) * Math.cos(pitch));
     let clear = Infinity;
     const blockers = this.pitchOverride === null ? this.world?.blockers : undefined;
@@ -383,7 +390,8 @@ export class World3D {
       if (hit) clear = Math.max(1.3, hit.distance - 0.35);
     }
     const room = Math.min(clear, this.dist);
-    this.clearDist = room < this.clearDist || !isFinite(this.clearDist) ? room : this.clearDist + (room - this.clearDist) * Math.min(1, seconds * 4);
+    if (!isFinite(this.clearDist)) this.clearDist = room;
+    this.clearDist += (room - this.clearDist) * Math.min(1, seconds * (room < this.clearDist ? 16 : 3.5));
     const dist = Math.min(this.dist, this.clearDist);
     const flat = Math.cos(pitch) * dist;
     this.camera.position.set(this.focus.x + Math.sin(this.yaw) * flat, Math.max(0.35, Math.sin(pitch) * dist + 0.7), this.focus.z + Math.cos(this.yaw) * flat);
@@ -439,17 +447,26 @@ export class World3D {
       this.shownMesh.scale.set(width, width / aspect, 1);
     }
     this.world?.update(now);
+    // Compile shaders for everything in the world as it arrives (models load after the scene),
+    // not at the moment each thing first comes into view, which would stall a frame mid-walk.
+    const parts = this.world ? this.world.group.children.length + this.people.size : 0;
+    if (parts !== this.compiledParts) {
+      this.compiledParts = parts;
+      this.renderer.compile(this.scene, this.camera);
+    }
     this.renderer.render(this.scene, this.camera);
   }
 
   /** Half a minute of grace after loading, then: sharper shadows and full resolution only if frames stay quick. */
   private tuneQuality(dt: number) {
     if (++this.frames < 90 || this.quality === 0) return;
-    this.slow = dt > 30 ? this.slow + 1 : Math.max(0, this.slow - 0.25);
-    if (this.slow < 45) return;
+    // under about 45 frames a second for most of a second: step the picture quality down
+    this.slow = dt > 22 ? this.slow + 1 : Math.max(0, this.slow - 0.5);
+    if (this.slow < 36) return;
     this.slow = 0;
+    this.frames = 30;
     this.quality--;
-    this.renderer.setPixelRatio(Math.min(this.dpr, this.quality === 1 ? 1.5 : 1));
+    this.renderer.setPixelRatio(Math.min(this.dpr, QUALITY_DPR[this.quality]!));
     this.renderer.setSize(this.width, this.height, false);
     if (this.quality === 0) {
       this.sun.shadow.mapSize.set(1024, 1024);

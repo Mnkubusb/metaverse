@@ -14,7 +14,7 @@ import { findInteraction, Interaction, nearestScreen, ScreenSpot, screenDistance
 import WatchParty, { Rect } from './WatchParty';
 import type { Person } from './ChatPanel';
 import NoticeBoard from './NoticeBoard';
-import { ArrowLeft, Check, Clapperboard, DoorOpen, Expand, Globe, Link2, Box, Lock, MapPin, Map as MapIcon, MessageCircle, Minimize, Settings } from 'lucide-react';
+import { ArrowLeft, Check, Clapperboard, DoorOpen, Expand, Globe, Link2, Box, Lock, MapPin, Map as MapIcon, MousePointer2, MessageCircle, Minimize, Settings } from 'lucide-react';
 import Link from 'next/link';
 import { useProximityMedia } from '@/lib/useProximityMedia';
 import MediaDock, { MediaControls, type ScreenMount } from './MediaDock';
@@ -62,6 +62,14 @@ interface Actor {
   self?: boolean;
   // bench tile the player sits on; drawn there instead of at x/y
   seat?: { x: number; y: number } | null;
+  // Other players arrive as tile steps at uneven moments. They are drawn from an estimate instead:
+  // a predicted position (px, py) carried along at their measured velocity (evx, evy) and pulled
+  // gently towards their latest tile; `steps` is the recent history the velocity is measured from.
+  px?: number;
+  py?: number;
+  evx?: number;
+  evy?: number;
+  steps?: [number, number, number][]; // time (ms), tile x, tile y
 }
 
 // Where to draw an actor: on its seat when sitting (raised to the bench's seat), else its walking position.
@@ -269,7 +277,9 @@ const SpaceGrid = ({ id }: { id: string }) => {
   const lastDirRef = useRef<Direction>('down');
   const paceRef = useRef(WALK_SPEED);
   const shiftRef = useRef(false);
-  const stepMixRef = useRef<[number, number]>([0, 0]);
+  // true while the local player's drawn position leads its tile (moving by keys or joystick), not the other way round
+  const glideRef = useRef(false);
+  const miniBgRef = useRef<{ src: HTMLCanvasElement; canvas: HTMLCanvasElement } | null>(null);
   const bubblesRef = useRef<Map<string, { text: string; until: number }>>(new Map());
   // history loaded on join shouldn't pop up as bubbles
   const chatSeenRef = useRef(chat.length);
@@ -337,6 +347,7 @@ const SpaceGrid = ({ id }: { id: string }) => {
   const glRef = useRef<HTMLCanvasElement | null>(null);
   const worldRef = useRef<World3D | null>(null);
   const shownTargetRef = useRef(0);
+  const view3dRef = useRef(false);
   const shareVideoRef = useRef<{ id: string; video: HTMLVideoElement } | null>(null);
   const [scene3d, setScene3d] = useState<SceneData | null>(null);
   const [prefer3d, setPrefer3d] = useState(true);
@@ -353,6 +364,47 @@ const SpaceGrid = ({ id }: { id: string }) => {
   }, []);
   const toggleViewRef = useRef(toggleView);
   toggleViewRef.current = toggleView;
+
+  // Mouse look, as in a third-person game: the pointer is captured and moving the mouse turns the
+  // camera. Hold the right button for as long as you want to look, or press L to stay in it (Esc leaves).
+  const [mouseLook, setMouseLook] = useState(false);
+  const holdLookRef = useRef(false);
+  const lockPointer = useCallback(() => {
+    const c = canvasRef.current;
+    if (!c || !worldRef.current || !c.requestPointerLock) return;
+    const lock = c.requestPointerLock.bind(c) as (o?: { unadjustedMovement: boolean }) => Promise<void> | void;
+    // a browser may refuse (no user gesture, an embedded frame): then the pointer simply stays free
+    const ask = (o?: { unadjustedMovement: boolean }) => {
+      try {
+        const asked = lock(o);
+        return asked && 'then' in asked ? asked.then(() => true, () => false) : Promise.resolve(true);
+      } catch {
+        return Promise.resolve(false);
+      }
+    };
+    // raw mouse movement (no pointer acceleration) where the browser offers it, plain capture otherwise
+    void ask({ unadjustedMovement: true }).then((ok) => { if (!ok && !document.pointerLockElement) void ask(); });
+  }, []);
+  const toggleLook = useCallback(() => {
+    if (document.pointerLockElement) document.exitPointerLock();
+    else { holdLookRef.current = false; lockPointer(); }
+  }, [lockPointer]);
+  const toggleLookRef = useRef(toggleLook);
+  toggleLookRef.current = toggleLook;
+  useEffect(() => {
+    const locked = () => !!canvasRef.current && document.pointerLockElement === canvasRef.current;
+    const onChange = () => { setMouseLook(locked()); if (!locked()) holdLookRef.current = false; };
+    const onMove = (e: MouseEvent) => { if (locked()) worldRef.current?.orbit(e.movementX, e.movementY, 0.45); };
+    document.addEventListener('pointerlockchange', onChange);
+    document.addEventListener('mousemove', onMove);
+    return () => {
+      document.removeEventListener('pointerlockchange', onChange);
+      document.removeEventListener('mousemove', onMove);
+      if (locked()) document.exitPointerLock();
+    };
+  }, []);
+  // leaving the 3D view lets the pointer go
+  useEffect(() => { if (!view3dRef.current && document.pointerLockElement) document.exitPointerLock(); });
   useEffect(() => {
     if (!space) return;
     let cancelled = false;
@@ -363,6 +415,7 @@ const SpaceGrid = ({ id }: { id: string }) => {
   }, [space]);
   // rooms of those maps are rebuilt in 3D from their placements
   const view3d = !!scene3d && glOk && prefer3d;
+  view3dRef.current = view3d;
   useEffect(() => {
     if (!view3d || !glRef.current) return;
     let world: World3D;
@@ -462,7 +515,26 @@ const SpaceGrid = ({ id }: { id: string }) => {
       }
       if (a.x !== u.x || a.y !== u.y) {
         // far jumps (e.g. a resync) teleport instead of sliding across the map
-        if (Math.abs(u.x - a.rx) + Math.abs(u.y - a.ry) > 3) { a.rx = u.x; a.ry = u.y; }
+        if (Math.abs(u.x - a.rx) + Math.abs(u.y - a.ry) > 3) { a.rx = a.px = u.x; a.ry = a.py = u.y; a.steps = []; a.evx = a.evy = 0; }
+        else {
+          const t = performance.now();
+          const steps = (a.steps ?? []).filter(([at]) => t - at < 1500).slice(-8);
+          if (!steps.length) steps.push([t - 1000 / WALK_SPEED, a.x, a.y]); // setting off: assume a walking pace
+          // a diagonal arrives as two steps a moment apart: count them as one move to where it ended
+          const prev = steps[steps.length - 1]!;
+          if (steps.length > 1 && t - prev[0] < 130) { prev[1] = u.x; prev[2] = u.y; }
+          else steps.push([t, u.x, u.y]);
+          // velocity as the best-fit line through the recent steps: two steps that arrive together
+          // (a diagonal) or a step that drops out of the window barely change it
+          const n = steps.length, mt = steps.reduce((q, st) => q + st[0], 0) / n;
+          const mx = steps.reduce((q, st) => q + st[1], 0) / n, my = steps.reduce((q, st) => q + st[2], 0) / n;
+          let stt = 0, stx = 0, sty = 0;
+          for (const [at, sx, sy] of steps) { const d = (at - mt) / 1000; stt += d * d; stx += d * (sx - mx); sty += d * (sy - my); }
+          a.evx = stt > 0.004 ? stx / stt : (u.x - a.x) * WALK_SPEED;
+          a.evy = stt > 0.004 ? sty / stt : (u.y - a.y) * WALK_SPEED;
+          a.steps = steps;
+          if (a.px === undefined) { a.px = a.rx; a.py = a.ry; }
+        }
         a.x = u.x;
         a.y = u.y;
       }
@@ -561,6 +633,10 @@ const SpaceGrid = ({ id }: { id: string }) => {
       }
       if (e.key.toLowerCase() === 'v' && !e.repeat) {
         toggleViewRef.current();
+        return;
+      }
+      if (e.key.toLowerCase() === 'l' && !e.repeat) {
+        toggleLookRef.current();
         return;
       }
       const dir = KEY_DIRS[e.key.toLowerCase()];
@@ -794,8 +870,17 @@ const SpaceGrid = ({ id }: { id: string }) => {
       if (mini.width !== w * dpr || mini.height !== h * dpr) { mini.width = w * dpr; mini.height = h * dpr; }
       const m = mini.getContext("2d")!;
       m.setTransform(dpr, 0, 0, dpr, 0, 0);
-      m.imageSmoothingEnabled = true;
-      m.drawImage(bg, 0, 0, w, h);
+      // the full-size background is tens of megapixels: scale it down once and reuse that
+      let small = miniBgRef.current;
+      if (!small || small.src !== bg || small.canvas.width !== w * dpr) {
+        const c = document.createElement('canvas');
+        c.width = w * dpr; c.height = h * dpr;
+        const g = c.getContext('2d')!;
+        g.imageSmoothingEnabled = true;
+        g.drawImage(bg, 0, 0, c.width, c.height);
+        small = miniBgRef.current = { src: bg, canvas: c };
+      }
+      m.drawImage(small.canvas, 0, 0, w, h);
       const sx = w / dims.w, sy = h / dims.h;
       for (const a of othersRef.current.values()) {
         m.fillStyle = "#f8fafc";
@@ -814,16 +899,17 @@ const SpaceGrid = ({ id }: { id: string }) => {
       const self = selfRef.current;
       if (!canvas || !self) { raf = requestAnimationFrame(tick); return; }
 
-      // step the local player a tile at a time while a direction is held, tapped, or a route is queued
+      // --- moving the local player ---------------------------------------------------------
+      // While a direction is held the player glides: a continuous position moved straight along
+      // the wished direction, with the tile (what the server and other players see) following it.
+      // A tapped route is walked tile by tile instead, and the drawn position chases it.
       const lag = Math.hypot(self.x - self.rx, self.y - self.ry);
       const arrived = lag < 0.08 && self.speed < 0.4;
       const held = heldRef.current;
       const pace = shiftRef.current || pathRef.current.length > 10 ? RUN_SPEED : WALK_SPEED;
+      const sdt = dt / 1000;
       // Keys and the joystick are relative to the screen; in 3D the camera can be swung round, so
-      // "up" means away from the camera, whichever way that is on the map. The wish is a direction
-      // on the ground; steps along the grid's two axes are mixed in proportion to it (as a line is
-      // drawn on a grid), so the player heads exactly where the camera points, not to the nearest of
-      // eight directions.
+      // "up" means away from the camera, whichever way that is on the map.
       const yaw = view3d ? worldRef.current?.heading ?? 0 : 0;
       const toWorld = (sx: number, sy: number): [number, number] | null => {
         if (!sx && !sy) return null;
@@ -838,54 +924,88 @@ const SpaceGrid = ({ id }: { id: string }) => {
       const has = (d: Direction) => (held.includes(d) ? 1 : 0);
       const wish = toWorld(has('right') - has('left'), has('up') - has('down'))
         ?? (touchDirRef.current ? toWorld(...SCREEN[touchDirRef.current]) : null);
-      const mix = wish ? Math.abs(wish[0]) + Math.abs(wish[1]) : 1; // grid steps per tile of straight-line travel
-      const stepMs = 1000 / pace / (tapsRef.current.length ? 1 : mix);
-      const canStep = lag < 1.15 && now - lastStepRef.current >= stepMs;
-      const along = (w: [number, number], axis: 0 | 1): Direction => (axis === 0 ? (w[0] > 0 ? 'right' : 'left') : (w[1] > 0 ? 'down' : 'up'));
-      const free = (d: Direction) => isWalkable(self.x + DIR_DELTA[d][0], self.y + DIR_DELTA[d][1]);
-      let manual: Direction | undefined;
-      if (!wish) stepMixRef.current = [0, 0];
-      if (canStep) {
-        const tap = tapsRef.current.shift();
-        const tapped = tap && toWorld(...SCREEN[tap]);
-        if (tapped) manual = along(tapped, Math.abs(tapped[0]) >= Math.abs(tapped[1]) ? 0 : 1);
-        else if (wish) {
-          const acc = stepMixRef.current;
-          acc[0] += Math.abs(wish[0]) / mix;
-          acc[1] += Math.abs(wish[1]) / mix;
-          const axis: 0 | 1 = acc[0] >= acc[1] ? 0 : 1;
-          acc[axis] -= 1;
-          manual = along(wish, axis);
-          if (!free(manual)) {
-            const other = wish[1 - axis] ? along(wish, (1 - axis) as 0 | 1) : undefined;
-            if (other && free(other)) manual = other; // slide along the wall with the other half of the wish
-            else if (!other) {
-              // something small in the way (a desk, a notice board): step round it if the way past is clear
-              const [fx, fy] = DIR_DELTA[manual];
-              const sides: Direction[] = fx ? ['up', 'down'] : ['left', 'right'];
-              if (sides[1] === lastDirRef.current) sides.reverse();
-              const round = sides.find((sd) => free(sd) && isWalkable(self.x + DIR_DELTA[sd][0] + fx, self.y + DIR_DELTA[sd][1] + fy));
-              if (round) manual = round;
-            }
+      if (wish) {
+        glideRef.current = true;
+        tapsRef.current = [];
+      } else if (tapsRef.current.length) {
+        // a key pressed and released within one frame: one tile that way
+        const w = toWorld(...SCREEN[tapsRef.current.shift()!])!;
+        pathRef.current = [Math.abs(w[0]) >= Math.abs(w[1]) ? (w[0] > 0 ? 'right' : 'left') : (w[1] > 0 ? 'down' : 'up')];
+      }
+      if (!wish && pathRef.current.length) glideRef.current = false;
+
+      let dir: Direction | undefined;
+      // pressing a direction while seated stands you up (as walking away does on the server)
+      if (wish && self.seat && selfSeatRef.current) sitRef.current(null);
+      if (glideRef.current && (!self.seat || wish)) {
+        const REACH = 0.22; // how far towards a solid tile the body may lean out of its own (0.5 would touch it)
+        let cx = Math.round(self.rx);
+        const cy0 = Math.round(self.ry);
+        let tvx = wish ? wish[0] * pace : 0, tvy = wish ? wish[1] * pace : 0;
+        if (wish) {
+          // walking straight into something small (a desk, a notice board): steer round it if the way past is clear
+          const sx = Math.sign(wish[0]), sy = Math.sign(wish[1]);
+          const nearer = (off: number) => (off >= 0 ? [1, -1] : [-1, 1]);
+          if (sx && Math.abs(wish[1]) < 0.3 && !isWalkable(cx + sx, cy0) && (self.rx - cx) * sx > REACH - 0.1) {
+            const side = nearer(self.ry - cy0).find((sd) => isWalkable(cx, cy0 + sd) && isWalkable(cx + sx, cy0 + sd));
+            if (side) tvy = side * pace;
+          } else if (sy && Math.abs(wish[0]) < 0.3 && !isWalkable(cx, cy0 + sy) && (self.ry - cy0) * sy > REACH - 0.1) {
+            const side = nearer(self.rx - cx).find((sd) => isWalkable(cx + sd, cy0) && isWalkable(cx + sd, cy0 + sy));
+            if (side) tvx = side * pace;
           }
         }
-      }
-      const dir = manual ?? (canStep ? pathRef.current.shift() : undefined);
-      if (dir) {
-        const [dx, dy] = DIR_DELTA[dir];
-        const nx = self.x + dx, ny = self.y + dy;
-        if (isWalkable(nx, ny)) {
-          self.x = nx;
-          self.y = ny;
-          lastStepRef.current = now;
-          lastDirRef.current = dir;
-          paceRef.current = pace;
-          moveUser(nx, ny);
-        } else {
-          // blocked: turn to face it, and drop any route rather than walk into the wall
-          if (self.speed < 0.4) { self.heading = HEADING[dir]; self.dir = dir; }
-          pathRef.current = [];
-          targetRef.current = null;
+        // speed up and slow down over a moment rather than instantly
+        const k = 1 - Math.exp(-sdt * (wish ? 9 : 14));
+        self.vx += (tvx - self.vx) * k;
+        self.vy += (tvy - self.vy) * k;
+        // one axis at a time, stopping short of anything solid
+        let nx = self.rx + self.vx * sdt;
+        const mx = Math.sign(self.vx);
+        if (mx && !isWalkable(cx + mx, cy0) && (nx - cx) * mx > REACH) { nx = cx + mx * Math.max(REACH, (self.rx - cx) * mx); self.vx = 0; }
+        self.rx = nx;
+        cx = Math.round(self.rx);
+        let ny = self.ry + self.vy * sdt;
+        const my = Math.sign(self.vy);
+        if (my && !isWalkable(cx, cy0 + my) && (ny - cy0) * my > REACH) { ny = cy0 + my * Math.max(REACH, (self.ry - cy0) * my); self.vy = 0; }
+        self.ry = ny;
+        if (!wish && Math.hypot(self.vx, self.vy) < 0.05) self.vx = self.vy = 0; // stands where it stopped
+        if (wish && Math.hypot(self.vx, self.vy) < 0.4) { self.heading = Math.atan2(wish[0], wish[1]); } // pushing against a wall: face it
+
+        // the tile follows, a step at a time (the server accepts one tile per move)
+        const tx = Math.round(self.rx), ty = Math.round(self.ry);
+        if ((tx !== self.x || ty !== self.y) && now - lastStepRef.current >= 62) {
+          const ddx = Math.sign(tx - self.x), ddy = Math.sign(ty - self.y);
+          const viaX = ddx !== 0 && isWalkable(self.x + ddx, self.y), viaY = ddy !== 0 && isWalkable(self.x, self.y + ddy);
+          if (viaX || viaY) {
+            if (viaX) self.x += ddx; else self.y += ddy;
+            lastStepRef.current = now;
+            paceRef.current = pace;
+            moveUser(self.x, self.y);
+          } else {
+            // no way for the tile to follow (should not happen): bring the body back to its tile
+            self.rx = self.x; self.ry = self.y; self.vx = self.vy = 0;
+          }
+        }
+      } else {
+        const stepMs = 1000 / pace;
+        const canStep = lag < 1.4 && now - lastStepRef.current >= stepMs;
+        dir = canStep ? pathRef.current.shift() : undefined;
+        if (dir) {
+          const [dx, dy] = DIR_DELTA[dir];
+          const nx = self.x + dx, ny = self.y + dy;
+          if (isWalkable(nx, ny)) {
+            self.x = nx;
+            self.y = ny;
+            lastStepRef.current = now;
+            lastDirRef.current = dir;
+            paceRef.current = pace;
+            moveUser(nx, ny);
+          } else {
+            // the route got blocked: turn to face it, and drop the route rather than walk into the wall
+            if (self.speed < 0.4) { self.heading = HEADING[dir]; self.dir = dir; }
+            pathRef.current = [];
+            targetRef.current = null;
+          }
         }
       }
       // reached a tapped bench or board: use it
@@ -901,26 +1021,46 @@ const SpaceGrid = ({ id }: { id: string }) => {
         }
       }
 
-      // Rendered positions chase their tiles with a little inertia: people speed up, slow down and
-      // round corners instead of sliding tile to tile, and everyone else is smoothed the same way.
-      const sdt = dt / 1000;
+      // Everyone not gliding is drawn chasing a point with a little inertia: the local player on a
+      // tapped route chases the middle of their next step (so a staircase of steps is walked as a
+      // straight line), other players their predicted position.
       const ease = 1 - Math.exp(-sdt * 13);
       for (const a of [self, ...othersRef.current.values()]) {
-        const tx = a.x - a.rx, ty = a.y - a.ry, d = Math.hypot(tx, ty);
-        const top = a.self ? paceRef.current : Math.max(WALK_SPEED, d * 3.4);
-        const want = d < 0.01 ? 0 : Math.min(top * (d > 1.3 ? d / 1.3 : 1), d / Math.max(sdt, 0.001));
-        a.vx += ((d ? (tx / d) * want : 0) - a.vx) * ease;
-        a.vy += ((d ? (ty / d) * want : 0) - a.vy) * ease;
-        a.rx += a.vx * sdt;
-        a.ry += a.vy * sdt;
+        if (!(a.self && glideRef.current)) {
+          let aimX = a.x, aimY = a.y;
+          if (a.self) {
+            const route = pathRef.current;
+            if (route.length) {
+              // half a step ahead: on a staircase of steps these midpoints lie on one straight line
+              const [d1x, d1y] = DIR_DELTA[route[0]!];
+              aimX += d1x / 2; aimY += d1y / 2;
+            }
+          } else if (a.px !== undefined && a.py !== undefined) {
+            const last = a.steps?.[a.steps.length - 1]?.[0] ?? 0;
+            if (now - last > 750) { const stop = Math.exp(-sdt * 8); a.evx = (a.evx ?? 0) * stop; a.evy = (a.evy ?? 0) * stop; } // they have stopped
+            const pull = 1 - Math.exp(-sdt * 1.6);
+            a.px += (a.evx ?? 0) * sdt + (a.x - a.px) * pull;
+            a.py += (a.evy ?? 0) * sdt + (a.y - a.py) * pull;
+            // never more than most of a tile from where the server says they are
+            a.px = Math.min(a.x + 0.8, Math.max(a.x - 0.8, a.px));
+            a.py = Math.min(a.y + 0.8, Math.max(a.y - 0.8, a.py));
+            aimX = a.px; aimY = a.py;
+          }
+          const tx = aimX - a.rx, ty = aimY - a.ry, d = Math.hypot(tx, ty);
+          const top = a.self ? paceRef.current : Math.max(WALK_SPEED, Math.hypot(a.evx ?? 0, a.evy ?? 0) * 1.2, d * 3.4);
+          const want = d < 0.01 ? 0 : Math.min(top * (d > 1.8 ? d / 1.8 : 1), d / Math.max(sdt, 0.001));
+          a.vx += ((d ? (tx / d) * want : 0) - a.vx) * ease;
+          a.vy += ((d ? (ty / d) * want : 0) - a.vy) * ease;
+          a.rx += a.vx * sdt;
+          a.ry += a.vy * sdt;
+          if (d < 0.01 && Math.hypot(a.vx, a.vy) < 0.05) { a.rx = aimX; a.ry = aimY; a.vx = a.vy = 0; }
+        }
         a.speed = Math.hypot(a.vx, a.vy);
         if (a.speed > 0.4) {
           a.heading = Math.atan2(a.vx, a.vy);
           const ax = Math.abs(a.vx), ay = Math.abs(a.vy);
           if (ax > ay * 1.2) a.dir = a.vx > 0 ? "right" : "left";
           else if (ay > ax * 1.2) a.dir = a.vy > 0 ? "down" : "up";
-        } else if (d < 0.01 && a.speed < 0.05) {
-          a.rx = a.x; a.ry = a.y; a.vx = a.vy = a.speed = 0;
         }
       }
 
@@ -1240,6 +1380,8 @@ const SpaceGrid = ({ id }: { id: string }) => {
   useEffect(() => {
     if (window.location.hostname !== 'localhost') return;
     (window as unknown as { __walkToTile?: (x: number, y: number) => void }).__walkToTile = (x, y) => walkToTileRef.current(x, y);
+    (window as unknown as { __others?: () => unknown }).__others = () => [...othersRef.current.values()].map((a) => [a.rx, a.ry]);
+    (window as unknown as { __cam?: () => unknown }).__cam = () => worldRef.current?.cameraPosition ?? null;
     (window as unknown as { __self?: () => unknown }).__self = () => selfRef.current && ({ x: selfRef.current.x, y: selfRef.current.y, rx: selfRef.current.rx, ry: selfRef.current.ry, area: areaRef.current, yaw: worldRef.current?.heading ?? null });
   }, []);
 
@@ -1274,7 +1416,7 @@ const SpaceGrid = ({ id }: { id: string }) => {
           </p>
           {!touch && (
             <p className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-white/60">
-              {([['WASD', 'walk'], ['Shift', 'run'], ['Enter', 'chat'], ['1–6', 'emote'], ['E', 'use'], ['M', 'map'], ...(view3d ? [['Drag', 'look'], ['Scroll', 'zoom']] : [])] as string[][]).map(([k, label]) => (
+              {([['WASD', 'walk'], ['Shift', 'run'], ['Enter', 'chat'], ['1–6', 'emote'], ['E', 'use'], ['M', 'map'], ...(view3d ? [['L', 'mouse look'], ['Scroll', 'zoom']] : [])] as string[][]).map(([k, label]) => (
                 <span key={k} className="flex items-center gap-1">
                   <kbd className="rounded bg-white/10 px-1 py-px font-sans text-[10px] font-bold text-white/85 shadow-[inset_0_-1px_0_rgb(255_255_255/0.12)]">{k}</kbd>{label}
                 </span>
@@ -1417,6 +1559,17 @@ const SpaceGrid = ({ id }: { id: string }) => {
             <Box className="size-3.5" /> {prefer3d ? '2D map' : '3D view'}{!touch && ' (V)'}
           </button>
         )}
+        {view3d && !touch && (
+          <button
+            type="button"
+            onClick={toggleLook}
+            aria-pressed={mouseLook}
+            title="Capture the mouse and look around by moving it, as in a game. Esc lets go. Holding the right mouse button does the same while it is down."
+            className="flex h-8 items-center gap-1.5 rounded-lg hud px-3 text-xs font-semibold text-white hover:bg-[#1d2e26]/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300/70"
+          >
+            <MousePointer2 className="size-3.5" /> Mouse look (L)
+          </button>
+        )}
         {touch && canFullscreen && (
           <button type="button" onClick={toggleFullscreen} aria-pressed={fullscreen}
             className="flex h-8 items-center gap-1.5 rounded-lg hud px-3 text-xs font-semibold text-white active:bg-[#1d2e26]/90">
@@ -1483,6 +1636,13 @@ const SpaceGrid = ({ id }: { id: string }) => {
         onStopSharing={media.toggleScreen}
         screenMount={screenMount}
       />
+      {mouseLook && (
+        <p role="status" className="pointer-events-none absolute left-1/2 top-[4.5rem] z-30 flex -translate-x-1/2 items-center gap-1.5 whitespace-nowrap rounded-full hud px-3 py-1 text-xs font-medium text-white/90">
+          Mouse look on
+          <kbd className="rounded bg-white/10 px-1 py-px font-sans text-[10px] font-bold text-white/85">Esc</kbd>
+          to release
+        </p>
+      )}
       {view3d && <canvas ref={glRef} aria-hidden className="absolute inset-0 h-full w-full" />}
       <canvas
         ref={canvasRef}
@@ -1491,7 +1651,14 @@ const SpaceGrid = ({ id }: { id: string }) => {
         onWheel={(e) => worldRef.current?.zoomBy(e.deltaY > 0 ? 1.1 : 1 / 1.1)}
         // a tap (or click) that didn't drag walks there
         // a tap (or click) that didn't drag walks there; in 3D a drag looks around and a pinch zooms
+        onContextMenu={(e) => e.preventDefault()}
         onPointerDown={(e) => {
+          if (e.button === 2 && e.pointerType === 'mouse') {
+            // right button held: look around for as long as it is down
+            if (worldRef.current && !document.pointerLockElement) { holdLookRef.current = true; lockPointer(); }
+            return;
+          }
+          if (document.pointerLockElement) return; // the pointer is captured: clicks don't point at anything
           pressRef.current = { x: e.clientX, y: e.clientY, id: e.pointerId };
           pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
           draggedRef.current = pointersRef.current.size > 1;
@@ -1515,6 +1682,7 @@ const SpaceGrid = ({ id }: { id: string }) => {
         }}
         onPointerCancel={(e) => { pointersRef.current.delete(e.pointerId); pressRef.current = null; }}
         onPointerUp={(e) => {
+          if (e.button === 2 && holdLookRef.current) { holdLookRef.current = false; if (document.pointerLockElement) document.exitPointerLock(); return; }
           const p = pressRef.current;
           pressRef.current = null;
           pointersRef.current.delete(e.pointerId);
