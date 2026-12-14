@@ -54,22 +54,44 @@ async function seedGeneratedMaps() {
     }
 }
 
+// Rebuilds a space from map `m`. Notes pinned on its boards survive: they cascade with the
+// old board rows, so they are read first and pinned again on the board of the same kind at the
+// same tile and area in the new placements (a board the new map no longer has loses its notes).
 async function rebuild(spaceId, m) {
-    await client.$transaction([
-        client.spaceElements.deleteMany({ where: { spaceId } }),
-        client.spaceElements.createMany({ data: placementRows(m, "spaceId", spaceId) }),
-        client.space.update({
+    return client.$transaction(async (tx) => {
+        const notes = await tx.noticePost.findMany({
+            where: { spaceId },
+            include: { board: { select: { elementId: true, x: true, y: true, area: true } } },
+        });
+        await tx.spaceElements.deleteMany({ where: { spaceId } });
+        await tx.spaceElements.createMany({ data: placementRows(m, "spaceId", spaceId) });
+        await tx.space.update({
             where: { id: spaceId },
             data: { width: m.map.width, height: m.map.height, thumbnail: m.map.thumbnail,
                     spawnX: m.map.spawnX, spawnY: m.map.spawnY, areas: m.map.areas ?? [],
                     mapVersion: m.version, mapId: m.map.id },
-        }),
-    ]);
+        });
+        if (!notes.length) return 0;
+        const boardKey = (b) => `${b.elementId}|${b.x}|${b.y}|${b.area}`;
+        const boards = await tx.spaceElements.findMany({
+            where: { spaceId, elementId: { in: [...new Set(notes.map((n) => n.board.elementId))] } },
+            select: { id: true, elementId: true, x: true, y: true, area: true },
+        });
+        const byKey = new Map(boards.map((b) => [boardKey(b), b.id]));
+        const kept = notes.filter((n) => byKey.has(boardKey(n.board)));
+        await tx.noticePost.createMany({
+            data: kept.map(({ board, ...n }) => ({ ...n, boardId: byKey.get(boardKey(board)) })),
+        });
+        if (kept.length < notes.length) {
+            console.log(`  ${spaceId}: ${notes.length - kept.length} note(s) were on boards the new map no longer has`);
+        }
+        return kept.length;
+    }, { timeout: 120_000 });
 }
 
 // Spaces created from an earlier version of a map keep that version's placements. They are
-// rebuilt from the current map: elements replaced, size and spawn updated. Notes pinned on
-// their old boards are lost (they cascade with the board rows).
+// rebuilt from the current map: elements replaced, size and spawn updated, notes carried over
+// to the same boards (rebuild).
 async function migrateSpaces() {
     const current = new Set(maps.flatMap((m) => m.elements.map((e) => e.id)));
     let rebuilt = 0;

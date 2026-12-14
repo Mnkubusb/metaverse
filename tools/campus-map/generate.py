@@ -15,7 +15,7 @@ Outputs
                                                 sign-*.png name boards, interior sprites
   apps/web/public/campus/overview.png           the academic core of the outdoor render, for the landing page
   apps/web/public/campus/gec-bilaspur-thumb.png thumbnail shown in the space creator
-  tools/campus-map/preview.png                  same as overview, for eyeballing
+  tools/campus-map/preview.jpg                  the whole outdoor render (at most 4096 px), for eyeballing
   tools/campus-map/preview-interiors.png        every room on one sheet
   apps/web/public/campus/scenes/<map id>.json   outlines + props for the 3D view (campusmap/scene.py)
 
@@ -47,7 +47,7 @@ PUBLIC = ROOT / "apps/web/public/campus"
 OSM = Path(__file__).resolve().parent / "osm/gec-bilaspur.osm.json"
 EXTRA = Path(__file__).resolve().parent / "osm/extra-buildings.json"  # fetch_buildings.py
 MAP_JSON = ROOT / "packages/db/prisma/maps/gec-bilaspur.json"
-PREVIEW = Path(__file__).resolve().parent / "preview.png"
+PREVIEW = Path(__file__).resolve().parent / "preview.jpg"
 PLACES_PREVIEW = Path(__file__).resolve().parent / "places-preview"
 SCENES = PUBLIC / "scenes"   # vector scenes for the 3D view
 
@@ -72,7 +72,11 @@ THUMB = "/campus/gec-bilaspur-thumb.png"
 
 def build_campus():
     proj = geo.Projector()
-    features = geo.load_features(json.loads(OSM.read_text()), proj, json.loads(EXTRA.read_text()))
+    osm = json.loads(OSM.read_text())
+    if not any(e["type"] == "way" and e["id"] == geo.CAMPUS_WAY for e in osm["elements"]):
+        # without the outline nothing is clipped: neighbouring institutions and housing come back
+        sys.exit(f"{OSM}: campus outline (way {geo.CAMPUS_WAY}) missing; it may have been remapped on OSM")
+    features = geo.load_features(osm, proj, json.loads(EXTRA.read_text()))
     lay = layout.build(features, proj.width, proj.height, random.Random(42))
     rooms = areas.RoomBuilder(lay)
     return MAP_ID, MAP_NAME, THUMB, lay, rooms, rooms.build()
@@ -114,7 +118,9 @@ def main():
             continue
         preview = emit.render_preview(lay, PUBLIC)
         if map_id == MAP_ID:
-            preview.save(PREVIEW, optimize=True)
+            k = min(1, 4096 / max(preview.size))  # the whole campus at full size is ~140 megapixels
+            small = preview.convert("RGB").resize((round(preview.width * k), round(preview.height * k)), Image.LANCZOS)
+            small.save(PREVIEW, quality=85, optimize=True)
             ox, oy, cw, ch = core_offset()
             T = emit.T
             preview.crop((ox * T, oy * T, (ox + cw) * T, (oy + ch) * T)).convert("RGB").save(PUBLIC / "overview.png", optimize=True)

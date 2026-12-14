@@ -56,3 +56,32 @@ def test_landing_page_core_offset_matches_the_web_constant():
     assert re.search(r"CORE_OFFSET: \[number, number\] = \[(\d+), (\d+)\]", src).groups() == (str(ox), str(oy))
     cm = (HERE.parents[1] / "apps/web/components/campus/CampusMap.tsx").read_text()
     assert f"const MAP_W = {w};" in cm and f"const MAP_H = {h};" in cm
+
+
+def test_landing_page_walkers_stay_off_blocked_tiles():
+    """CampusMap's walkers (core tiles, shifted by CORE_OFFSET onto the full map) must walk on
+    open ground: never through a wall, a building or a forest block (same rules as the ws server)."""
+    import json
+    import re
+    import generate
+    ox, oy, _, _ = generate.core_offset()
+    data = json.loads((HERE.parents[1] / "packages/db/prisma/maps/gec-bilaspur.json").read_text())
+    els = {e["id"]: e for e in data["elements"]}
+    blocked = set()
+    for p in data["placements"]:
+        e = els[p["elementId"]]
+        if p.get("area", "main") != "main" or not e["static"] or e["layer"] not in ("wall", "objects"):
+            continue
+        rows = range(e["height"]) if e["layer"] == "wall" else [e["height"] - 1]
+        blocked |= {(p["x"] + dx, p["y"] + dy) for dx in range(e["width"]) for dy in rows}
+    src = (HERE.parents[1] / "apps/web/components/campus/CampusMap.tsx").read_text()
+    routes = re.findall(r"route: (\[\[.*?\]\])", src)
+    assert len(routes) >= 5
+    for r in routes:
+        pts = json.loads(r)
+        for (ax, ay), (bx, by) in zip(pts, pts[1:]):
+            n = int(max(abs(bx - ax), abs(by - ay)) * 10) + 1
+            for i in range(n + 1):
+                x, y = ax + (bx - ax) * i / n, ay + (by - ay) * i / n
+                tile = (int(x + ox), int(y + oy))
+                assert tile not in blocked, f"walker route {r} crosses a blocked tile at core ({x:.1f}, {y:.1f})"

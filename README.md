@@ -97,7 +97,7 @@ The full documentation is also available as a Word document: [docs/VirtuSpace-Do
 
 ### The 2D campus map
 
-![GEC Bilaspur campus map](./tools/campus-map/preview.png)
+![GEC Bilaspur campus map](./tools/campus-map/preview.jpg)
 
 The default map is a stylized **GEC Bilaspur (Koni) campus**: main gate on Korba Road, admin block with the flag and fountain plaza, the seven department blocks, central library, workshop, auditorium, canteen, dispensary, sports ground, and the boys', girls' and first-year hostels. Every building can be entered:
 

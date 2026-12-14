@@ -6,6 +6,7 @@ import { MAIN_AREA, useWebSocket } from '../../contexts/WebSocketsContexts';
 import { useAuth } from '../../contexts/authContext';
 import { spaceElement } from './SpaceElement';
 import { buildWalkability } from '@/lib/collision';
+import { ChunkCache, chunkRange } from '@/lib/chunks';
 import ChatPanel from './ChatPanel';
 import AvatarPicker, { AvatarSprite } from '../avatar/AvatarPicker';
 import { EMOTES, emojiFor } from '@/lib/emotes';
@@ -157,31 +158,42 @@ function drawGroundTint(ctx: CanvasRenderingContext2D, width: number, height: nu
 // Floor and wall layers never change while you're in a space, so they're drawn once onto
 // offscreen canvases and blitted every frame. A whole campus at TILE pixels a tile is over a
 // hundred megapixels, more than a browser will give one canvas, so the full-size picture is
-// cut into CHUNK-tile squares drawn when they first come into view; only the most recently
-// seen MAX_CHUNKS are kept. The minimap gets its own small picture of the whole area.
-const CHUNK = 32;       // tiles per side of a background chunk (1024 px)
-const MAX_CHUNKS = 30;  // ~4 MB each
+// cut into CHUNK-tile squares drawn when they first come into view (lib/chunks.ts keeps the
+// most recently seen ones). The minimap gets its own small picture of the whole area.
+const CHUNK = 32;            // tiles per side of a background chunk (1024 px, 4 MB)
+const NEW_CHUNKS_PER_FRAME = 2; // drawing more in one frame stutters; the rest show plain ground for a frame or two
+const GROUND_FILL = { grass: "#84c669", dark: "#18161c" }; // stand-in for a chunk not drawn yet
 
 type Background = {
+  /** the area this picture is of, and its size in tiles */
+  area: string; width: number; height: number;
   /** small picture of the whole area for the minimap */
   mini: HTMLCanvasElement;
   /** draw world pixels [sx, sx+sw) x [sy, sy+sh) onto ctx, which is in world pixels */
   draw: (ctx: CanvasRenderingContext2D, sx: number, sy: number, sw: number, sh: number) => void;
+  /** draw the chunks around tile (x, y) now (behind the loading screen) */
+  warm: (x: number, y: number) => void;
+  /** free every canvas; the background can't be drawn afterwards */
+  dispose: () => void;
 };
 
+const releaseCanvas = (c: HTMLCanvasElement) => { c.width = 0; c.height = 0; }; // Safari frees canvas memory lazily otherwise
+
 /** Everything an area's background needs must be loaded (loadImage) before calling. */
-function chunkedBackground(width: number, height: number, elements: spaceElement[], ground: 'grass' | 'dark', mini: HTMLCanvasElement): Background {
+function chunkedBackground(area: string, width: number, height: number, elements: spaceElement[], ground: 'grass' | 'dark', mini: HTMLCanvasElement): Background {
   const cols = Math.ceil(width / CHUNK), rows = Math.ceil(height / CHUNK);
+  const span = CHUNK * TILE;
   // floor elements first, then walls, each in placement order; indexed by every chunk they touch
   const layered = ["floor", "wall"].flatMap((layer) => elements.filter((el) => (el.element.layer ?? "floor") === layer));
   const byChunk: spaceElement[][] = Array.from({ length: cols * rows }, () => []);
   for (const e of layered) {
-    const c0 = Math.max(0, Math.floor(e.x / CHUNK)), c1 = Math.min(cols - 1, Math.floor((e.x + e.element.width - 1) / CHUNK));
-    const r0 = Math.max(0, Math.floor(e.y / CHUNK)), r1 = Math.min(rows - 1, Math.floor((e.y + e.element.height - 1) / CHUNK));
+    const { c0, c1, r0, r1 } = chunkRange(e.x * TILE, e.y * TILE, e.element.width * TILE, e.element.height * TILE, span, cols, rows);
     for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) byChunk[r * cols + c]!.push(e);
   }
   let tint: HTMLCanvasElement | null = null; // the ground tint lattice, stretched over the whole area
-  const cache = new Map<number, HTMLCanvasElement>();
+  // phones get fewer: their browsers cap total canvas memory at a few hundred megabytes
+  const coarse = typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches;
+  const cache = new ChunkCache<HTMLCanvasElement>(coarse ? 12 : 30, releaseCanvas);
 
   function render(c: number, r: number) {
     const canvas = document.createElement("canvas");
@@ -207,7 +219,7 @@ function chunkedBackground(width: number, height: number, elements: spaceElement
       ctx.drawImage(tint, 0, 0, tint.width * TINT_CELL * TILE, tint.height * TINT_CELL * TILE);
       ctx.restore();
     } else {
-      ctx.fillStyle = "#18161c";
+      ctx.fillStyle = GROUND_FILL.dark;
       ctx.fillRect(x0 * TILE, y0 * TILE, w * TILE, h * TILE);
     }
     for (const e of byChunk[r * cols + c]!) {
@@ -217,23 +229,57 @@ function chunkedBackground(width: number, height: number, elements: spaceElement
     return canvas;
   }
 
+  let disposed = false;
   return {
-    mini,
+    area, width, height, mini,
     draw(ctx, sx, sy, sw, sh) {
-      const span = CHUNK * TILE;
-      const c0 = Math.max(0, Math.floor(sx / span)), c1 = Math.min(cols - 1, Math.floor((sx + sw - 1) / span));
-      const r0 = Math.max(0, Math.floor(sy / span)), r1 = Math.min(rows - 1, Math.floor((sy + sh - 1) / span));
+      if (disposed) return;
+      const { c0, c1, r0, r1 } = chunkRange(sx, sy, sw, sh, span, cols, rows);
+      const inView = new Set<number>();
+      let budget = NEW_CHUNKS_PER_FRAME;
       for (let r = r0; r <= r1; r++) {
         for (let c = c0; c <= c1; c++) {
           const key = r * cols + c;
+          inView.add(key);
           let canvas = cache.get(key);
-          if (canvas) cache.delete(key); // re-inserted below: the Map's order is least recently used first
-          else canvas = render(c, r);
-          cache.set(key, canvas);
-          ctx.drawImage(canvas, c * span, r * span);
+          if (!canvas && budget > 0) {
+            budget--;
+            canvas = render(c, r);
+            cache.set(key, canvas);
+          }
+          if (canvas) {
+            ctx.drawImage(canvas, c * span, r * span);
+          } else {
+            ctx.fillStyle = GROUND_FILL[ground];
+            ctx.fillRect(c * span, r * span, Math.min(span, (width - c * CHUNK) * TILE), Math.min(span, (height - r * CHUNK) * TILE));
+          }
         }
       }
-      while (cache.size > MAX_CHUNKS) cache.delete(cache.keys().next().value!);
+      // spare budget: draw a neighbouring chunk ahead of time, so walking on rarely waits
+      for (let r = r0 - 1; r <= r1 + 1 && budget > 0; r++) {
+        for (let c = c0 - 1; c <= c1 + 1 && budget > 0; c++) {
+          if (c < 0 || r < 0 || c >= cols || r >= rows) continue;
+          const key = r * cols + c;
+          if (inView.has(key) || cache.has(key)) continue;
+          budget--;
+          cache.set(key, render(c, r));
+          inView.add(key); // (just drawn: don't evict it straight away)
+        }
+      }
+      cache.evict(inView);
+    },
+    warm(x, y) {
+      if (disposed) return;
+      const { c0, c1, r0, r1 } = chunkRange((x - CHUNK) * TILE, (y - CHUNK) * TILE, 2 * span, 2 * span, span, cols, rows);
+      for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
+        const key = r * cols + c;
+        if (!cache.has(key)) cache.set(key, render(c, r));
+      }
+    },
+    dispose() {
+      disposed = true;
+      cache.clear();
+      releaseCanvas(mini);
     },
   };
 }
@@ -361,6 +407,7 @@ const SpaceGrid = ({ id }: { id: string }) => {
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const backgroundRef = useRef<Background | null>(null);
+  useEffect(() => () => { backgroundRef.current?.dispose(); backgroundRef.current = null; }, []);
   const selfRef = useRef<Actor | null>(null);
   const othersRef = useRef<Map<string, Actor>>(new Map());
   const heldRef = useRef<Direction[]>([]);
@@ -389,6 +436,9 @@ const SpaceGrid = ({ id }: { id: string }) => {
     return { id: MAIN_AREA, name: space.name, width: w!, height: h!, ground: 'grass' };
   }, [space, areaId]);
   const indoors = !!area && area.id !== MAIN_AREA;
+  // the area on screen (an unknown area id shows the outdoors): its background is the one to draw
+  const shownAreaRef = useRef<string | null>(null);
+  shownAreaRef.current = area?.id ?? null;
 
   const dims = useMemo(() => (area ? { w: area.width, h: area.height } : null), [area]);
 
@@ -596,7 +646,11 @@ const SpaceGrid = ({ id }: { id: string }) => {
       .then((mini) => {
         if (cancelled) return;
         // the full-size picture is drawn chunk by chunk as it comes into view (never in the 3D view)
-        backgroundRef.current = chunkedBackground(dims.w, dims.h, areaElements, ground, mini);
+        const bg = chunkedBackground(area.id, dims.w, dims.h, areaElements, ground, mini);
+        const me = selfRef.current;
+        if (me && !view3dRef.current) bg.warm(me.x, me.y);
+        backgroundRef.current?.dispose();
+        backgroundRef.current = bg;
         setLoadingArt(false);
       });
     return () => { cancelled = true; };
@@ -992,7 +1046,8 @@ const SpaceGrid = ({ id }: { id: string }) => {
     let lastMinimap = 0;
     const drawMinimap = (self: Actor) => {
       const mini = minimapRef.current;
-      const bg = backgroundRef.current?.mini;
+      const full = backgroundRef.current;
+      const bg = full && full.area === shownAreaRef.current ? full.mini : null;
       if (!mini || !bg) return;
       const dpr = window.devicePixelRatio || 1;
       const w = MINIMAP_W, h = Math.round(MINIMAP_W * dims.h / dims.w);
@@ -1263,7 +1318,7 @@ const SpaceGrid = ({ id }: { id: string }) => {
       ctx.scale(zoom, zoom);
       ctx.translate(-Math.round(camX), -Math.round(camY));
       const bg = backgroundRef.current;
-      if (bg) {
+      if (bg && bg.area === shownAreaRef.current && bg.width === dims.w && bg.height === dims.h) { // (not the last area's while the next loads)
         // only the chunks in view are drawn (and rendered the first time they're seen)
         const sx = Math.max(0, Math.floor(camX)), sy = Math.max(0, Math.floor(camY));
         const sw = Math.min(dims.w * TILE - sx, Math.ceil(vw) + 2), sh = Math.min(dims.h * TILE - sy, Math.ceil(vh) + 2);
@@ -1521,6 +1576,9 @@ const SpaceGrid = ({ id }: { id: string }) => {
         'campus-seat-row', 'campus-bench-long', 'campus-sofa'].includes(e.element.id) &&
       tx >= e.x && tx < e.x + e.element.width && ty >= e.y && ty < e.y + e.element.height);
     const exact = isWalkable(tx, ty) && !usable;
+    // the middle of a forest or a building: nothing next to it to walk to, so don't search the
+    // whole map to find that out
+    if (!exact && ![-1, 0, 1].some((dx) => [-1, 0, 1].some((dy) => (dx || dy) && isWalkable(tx + dx, ty + dy)))) return;
     const goal = exact
       ? (x: number, y: number) => x === tx && y === ty
       // a blocked tile (a tree, a building, a bench): the nearest free tile next to it

@@ -85,3 +85,18 @@ def test_texture_keeps_tile_keys_and_dedup():
     tiles, cells = roads.slice_tiles(im, art)
     assert cells == flat_cells and tiles.keys() == flat_tiles.keys()
     assert any(tiles[k] != flat_tiles[k] for k in tiles)
+
+
+def test_slice_in_blocks_with_cleared_tiles_as_the_generator_calls_it():
+    im = roads.render([road([(0, 5.5), (20, 5.5)])], 20, 12)
+    _, single = roads.slice_tiles(im, keep=lambda x, y: x < 6)
+    tiles, cells = roads.slice_tiles(im, block=4, keep=lambda x, y: x < 6)
+    assert cells and all(x < 6 for x, _ in cells)  # blocks starting at x=0 and x=4 only
+    for (x, y), (key, w, h) in cells.items():
+        img = Image.open(__import__("io").BytesIO(tiles[key]))
+        # tiles of a block past x=6 are cleared: transparent in the picture
+        for tx in range(w):
+            if x + tx >= 6:
+                assert all(img.getpixel((tx * 32 + i, j))[3] == 0 for i in range(0, 32, 8) for j in range(0, h * 32, 8))
+    covered = {(x + dx, y + dy) for (x, y), (_, w, h) in cells.items() for dx in range(w) for dy in range(h)}
+    assert set(single) <= covered

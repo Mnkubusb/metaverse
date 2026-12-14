@@ -25,13 +25,13 @@ type Walker = {
 
 // Routes follow real roads, footpaths and courtyards on the generated map.
 export const WALKERS: Walker[] = [
-  { avatar: '/avatars/cse-blue.png', route: [[40, 69.8], [70, 69.8]], speed: 2.1, start: 3 },
+  { avatar: '/avatars/cse-blue.png', route: [[40, 72.8], [70, 72.8]], speed: 2.1, start: 3 },
   { avatar: '/avatars/rose.png', route: [[69, 70.8], [44, 70.8]], speed: 1.8, start: 6 },
   { avatar: '/avatars/forest.png', route: [[71.5, 72], [71.5, 95]], speed: 1.6, start: 0 },
   { avatar: '/avatars/violet.png', route: [[53.5, 64], [53.5, 108]], speed: 1.9, start: 4 },
-  { avatar: '/avatars/crimson.png', route: [[80, 62.8], [95, 62.8]], speed: 2.3, start: 1 },
+  { avatar: '/avatars/crimson.png', route: [[81, 62.8], [95, 62.8]], speed: 2.3, start: 1 },
   { avatar: '/avatars/teal.png', route: [[58, 56.8], [70, 56.8]], speed: 2.0, start: 12 },
-  { avatar: '/avatars/classic.png', route: [[79, 84.8], [91, 84.8], [91, 81.8]], speed: 1.5, start: 2 },
+  { avatar: '/avatars/classic.png', route: [[79, 83.8], [91, 83.8], [91, 81.8]], speed: 1.5, start: 2 },
   { avatar: '/avatars/charcoal.png', route: [[51.5, 12], [51.5, 44]], speed: 2.4, start: 7 },
 ];
 
