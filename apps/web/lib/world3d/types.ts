@@ -21,6 +21,8 @@ export interface SceneData {
   features: SceneFeature[];
   props: SceneProp[];
   doors: SceneDoor[];
+  /** outdoor placements in the map the scene was made from (a space with a different count was edited) */
+  placements?: number;
 }
 
 /** What the renderer needs to know about a player each frame. */

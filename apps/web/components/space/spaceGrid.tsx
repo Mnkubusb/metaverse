@@ -20,6 +20,7 @@ import { useProximityMedia } from '@/lib/useProximityMedia';
 import MediaDock, { MediaControls, type ScreenMount } from './MediaDock';
 import Joystick, { useCoarsePointer } from './TouchControls';
 import { findPath } from '@/lib/pathfind';
+import { FOLLOW_STEP_MS, followStep, moveBody } from '@/lib/follow';
 import { cn } from '@/lib/utils';
 import { loadSceneFor, webglAvailable, World3D, type ActorView, type PlacedElement, type SceneData } from '@/lib/world3d';
 
@@ -168,12 +169,14 @@ function drawGroundTint(ctx: CanvasRenderingContext2D, width: number, height: nu
 
 // Floor and wall layers never change while you're in a space, so they're drawn once
 // onto an offscreen canvas and blitted every frame.
-async function renderBackground(width: number, height: number, elements: spaceElement[], ground: 'grass' | 'dark') {
+/** The ground and the floor/wall layers as one picture, `TILE` pixels a tile (fewer when only the minimap needs it). */
+async function renderBackground(width: number, height: number, elements: spaceElement[], ground: 'grass' | 'dark', px = TILE) {
   const canvas = document.createElement("canvas");
-  canvas.width = width * TILE;
-  canvas.height = height * TILE;
+  canvas.width = width * px;
+  canvas.height = height * px;
   const ctx = canvas.getContext("2d")!;
   ctx.imageSmoothingEnabled = false;
+  ctx.scale(px / TILE, px / TILE);
 
   if (ground === 'grass') {
     const tiles = await Promise.all(GROUND_TILES.map(loadImage));
@@ -186,7 +189,7 @@ async function renderBackground(width: number, height: number, elements: spaceEl
     drawGroundTint(ctx, width, height);
   } else {
     ctx.fillStyle = "#18161c";
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillRect(0, 0, width * TILE, height * TILE); // (in tile pixels: the context is scaled)
   }
   for (const layer of ["floor", "wall"]) {
     for (const e of elements.filter((el) => (el.element.layer ?? "floor") === layer)) {
@@ -226,6 +229,8 @@ const SpaceGrid = ({ id }: { id: string }) => {
   selfSeatRef.current = selfSeat;
   const sitRef = useRef(sit);
   sitRef.current = sit;
+  // the seat a "stand up" was last sent for, so holding a direction sends it once
+  const standSentRef = useRef<typeof selfSeat>(null);
   const elementsRef = useRef<spaceElement[]>([]);
   const [place, setPlace] = useState<string | null>(null);
   const touch = useCoarsePointer();
@@ -324,6 +329,8 @@ const SpaceGrid = ({ id }: { id: string }) => {
     }
     return set;
   }, [areaElements]);
+  const doorTilesRef = useRef(doorTiles);
+  doorTilesRef.current = doorTiles;
 
   // --- proximity voice / video ---------------------------------------------
   const areaRef = useRef(areaId);
@@ -350,6 +357,8 @@ const SpaceGrid = ({ id }: { id: string }) => {
   const view3dRef = useRef(false);
   const shareVideoRef = useRef<{ id: string; video: HTMLVideoElement } | null>(null);
   const [scene3d, setScene3d] = useState<SceneData | null>(null);
+  // whether the lookup for a 3D scene has finished (until then it isn't known which background to build)
+  const [sceneChecked, setSceneChecked] = useState(false);
   const [prefer3d, setPrefer3d] = useState(true);
   const [glOk, setGlOk] = useState(true);
   useEffect(() => {
@@ -369,6 +378,7 @@ const SpaceGrid = ({ id }: { id: string }) => {
   // camera. Hold the right button for as long as you want to look, or press L to stay in it (Esc leaves).
   const [mouseLook, setMouseLook] = useState(false);
   const holdLookRef = useRef(false);
+  const rightHeldRef = useRef(false);
   const lockPointer = useCallback(() => {
     const c = canvasRef.current;
     if (!c || !worldRef.current || !c.requestPointerLock) return;
@@ -383,7 +393,10 @@ const SpaceGrid = ({ id }: { id: string }) => {
       }
     };
     // raw mouse movement (no pointer acceleration) where the browser offers it, plain capture otherwise
-    void ask({ unadjustedMovement: true }).then((ok) => { if (!ok && !document.pointerLockElement) void ask(); });
+    // (not if this was a right-button hold that has already been let go)
+    void ask({ unadjustedMovement: true }).then((ok) => {
+      if (!ok && !document.pointerLockElement && !(holdLookRef.current && !rightHeldRef.current)) void ask();
+    });
   }, []);
   const toggleLook = useCallback(() => {
     if (document.pointerLockElement) document.exitPointerLock();
@@ -393,8 +406,18 @@ const SpaceGrid = ({ id }: { id: string }) => {
   toggleLookRef.current = toggleLook;
   useEffect(() => {
     const locked = () => !!canvasRef.current && document.pointerLockElement === canvasRef.current;
-    const onChange = () => { setMouseLook(locked()); if (!locked()) holdLookRef.current = false; };
-    const onMove = (e: MouseEvent) => { if (locked()) worldRef.current?.orbit(e.movementX, e.movementY, 0.45); };
+    const onChange = () => {
+      setMouseLook(locked());
+      if (!locked()) holdLookRef.current = false;
+      // the right button was let go before the browser granted the capture
+      else if (holdLookRef.current && !rightHeldRef.current) document.exitPointerLock();
+    };
+    const onMove = (e: MouseEvent) => {
+      if (!locked()) return;
+      // right button released while another was held (that comes as a move, not a button-up)
+      if (holdLookRef.current && !(e.buttons & 2)) { rightHeldRef.current = false; document.exitPointerLock(); return; }
+      worldRef.current?.orbit(e.movementX, e.movementY, 0.45);
+    };
     document.addEventListener('pointerlockchange', onChange);
     document.addEventListener('mousemove', onMove);
     return () => {
@@ -405,22 +428,32 @@ const SpaceGrid = ({ id }: { id: string }) => {
   }, []);
   // leaving the 3D view lets the pointer go
   useEffect(() => { if (!view3dRef.current && document.pointerLockElement) document.exitPointerLock(); });
+  // so does opening something to read or type in
+  useEffect(() => { if ((chatOpen || openBoard) && document.pointerLockElement) document.exitPointerLock(); }, [chatOpen, openBoard]);
   useEffect(() => {
     if (!space) return;
     let cancelled = false;
     const [w, h] = space.dimensions.split('x').map(Number);
     const generated = space.elements.some((e) => e.element.id.startsWith('campus-'));
-    loadSceneFor(space.mapId, w!, h!, generated).then((s) => { if (!cancelled) setScene3d(s); });
+    const outdoors = space.elements.filter((e) => (e.area ?? MAIN_AREA) === MAIN_AREA).length;
+    loadSceneFor(space.mapId, w!, h!, generated, outdoors).then((s) => {
+      if (!cancelled) { setScene3d(s); setSceneChecked(true); }
+    });
     return () => { cancelled = true; };
   }, [space]);
   // rooms of those maps are rebuilt in 3D from their placements
   const view3d = !!scene3d && glOk && prefer3d;
   view3dRef.current = view3d;
+  const canToggle3dRef = useRef(false);
+  canToggle3dRef.current = !!scene3d && glOk; // (the V key does nothing where the toggle button isn't shown)
   useEffect(() => {
     if (!view3d || !glRef.current) return;
     let world: World3D;
     try {
-      world = new World3D(glRef.current);
+      world = new World3D(glRef.current, (reason) => {
+        console.warn(`3D view stopped (${reason}), using the 2D map`);
+        setGlOk(false);
+      });
     } catch (err) {
       console.warn('3D view unavailable, using the 2D map', err);
       setGlOk(false);
@@ -433,15 +466,20 @@ const SpaceGrid = ({ id }: { id: string }) => {
     const world = worldRef.current;
     if (!view3d || !world || !scene3d || !area) return;
     shownTargetRef.current = 0;
-    if (!indoors) { world.load(scene3d); return; }
-    const placed: PlacedElement[] = areaElements.map((e) => ({
-      id: e.id, kind: e.element.id.replace(/^campus-/, ''), img: e.element.imageUrl,
-      x: e.x, y: e.y, w: e.element.width, h: e.element.height, layer: e.element.layer ?? 'objects',
-    }));
-    world.loadInterior(area.width, area.height, placed);
-    // a share that started before this room (or this renderer) was ready
-    const share = shareVideoRef.current;
-    if (share) world.showOnScreen(share.id, share.video);
+    try {
+      if (!indoors) { world.load(scene3d); return; }
+      const placed: PlacedElement[] = areaElements.map((e) => ({
+        id: e.id, kind: e.element.id.replace(/^campus-/, ''), img: e.element.imageUrl,
+        x: e.x, y: e.y, w: e.element.width, h: e.element.height, layer: e.element.layer ?? 'objects',
+      }));
+      world.loadInterior(area.width, area.height, placed);
+      // a share that started before this room (or this renderer) was ready
+      const share = shareVideoRef.current;
+      if (share) world.showOnScreen(share.id, share.video);
+    } catch (err) {
+      console.warn('3D scene failed to build, using the 2D map', err);
+      setGlOk(false);
+    }
   }, [view3d, scene3d, indoors, area, areaElements]);
 
   // --- data loading ---------------------------------------------------------
@@ -459,19 +497,20 @@ const SpaceGrid = ({ id }: { id: string }) => {
 
   // Redrawn whenever the player changes area (walks into or out of a building).
   useEffect(() => {
-    if (!area || !dims) return;
+    if (!area || !dims || !sceneChecked) return;
     let cancelled = false;
     setLoadingArt(true);
     const urls = new Set(areaElements.map((e) => e.element.imageUrl));
     Promise.all([...urls].map(loadImage))
-      .then(() => renderBackground(dims.w, dims.h, areaElements, area.ground ?? 'grass'))
+      // the 3D view only needs it for the minimap: a few pixels a tile, not a picture of tens of megapixels
+      .then(() => renderBackground(dims.w, dims.h, areaElements, area.ground ?? 'grass', view3d ? Math.min(TILE, Math.max(2, Math.ceil((MINIMAP_W * 3) / dims.w))) : TILE))
       .then((bg) => {
         if (cancelled) return;
         backgroundRef.current = bg;
         setLoadingArt(false);
       });
     return () => { cancelled = true; };
-  }, [area, areaElements, dims]);
+  }, [area, areaElements, dims, view3d, sceneChecked]);
 
   const selfAvatar = selfAvatarUrl ?? DEFAULT_AVATAR;
 
@@ -631,7 +670,7 @@ const SpaceGrid = ({ id }: { id: string }) => {
         worldRef.current.turn(e.key.toLowerCase() === 'q' ? Math.PI / 4 : -Math.PI / 4);
         return;
       }
-      if (e.key.toLowerCase() === 'v' && !e.repeat) {
+      if (e.key.toLowerCase() === 'v' && !e.repeat && canToggle3dRef.current) {
         toggleViewRef.current();
         return;
       }
@@ -867,14 +906,15 @@ const SpaceGrid = ({ id }: { id: string }) => {
       if (!mini || !bg) return;
       const dpr = window.devicePixelRatio || 1;
       const w = MINIMAP_W, h = Math.round(MINIMAP_W * dims.h / dims.w);
-      if (mini.width !== w * dpr || mini.height !== h * dpr) { mini.width = w * dpr; mini.height = h * dpr; }
+      const pw = Math.round(w * dpr), ph = Math.round(h * dpr);
+      if (mini.width !== pw || mini.height !== ph) { mini.width = pw; mini.height = ph; }
       const m = mini.getContext("2d")!;
       m.setTransform(dpr, 0, 0, dpr, 0, 0);
       // the full-size background is tens of megapixels: scale it down once and reuse that
       let small = miniBgRef.current;
-      if (!small || small.src !== bg || small.canvas.width !== w * dpr) {
+      if (!small || small.src !== bg || small.canvas.width !== pw) {
         const c = document.createElement('canvas');
-        c.width = w * dpr; c.height = h * dpr;
+        c.width = pw; c.height = ph;
         const g = c.getContext('2d')!;
         g.imageSmoothingEnabled = true;
         g.drawImage(bg, 0, 0, c.width, c.height);
@@ -936,10 +976,13 @@ const SpaceGrid = ({ id }: { id: string }) => {
 
       let dir: Direction | undefined;
       // pressing a direction while seated stands you up (as walking away does on the server)
-      if (wish && self.seat && selfSeatRef.current) sitRef.current(null);
+      if (wish && self.seat && selfSeatRef.current && standSentRef.current !== selfSeatRef.current) {
+        standSentRef.current = selfSeatRef.current; // once per seat: the server's reply clears it
+        sitRef.current(null);
+      }
       if (glideRef.current && (!self.seat || wish)) {
         const REACH = 0.22; // how far towards a solid tile the body may lean out of its own (0.5 would touch it)
-        let cx = Math.round(self.rx);
+        const cx = Math.round(self.rx);
         const cy0 = Math.round(self.ry);
         let tvx = wish ? wish[0] * pace : 0, tvy = wish ? wish[1] * pace : 0;
         if (wish) {
@@ -959,31 +1002,30 @@ const SpaceGrid = ({ id }: { id: string }) => {
         self.vx += (tvx - self.vx) * k;
         self.vy += (tvy - self.vy) * k;
         // one axis at a time, stopping short of anything solid
-        let nx = self.rx + self.vx * sdt;
-        const mx = Math.sign(self.vx);
-        if (mx && !isWalkable(cx + mx, cy0) && (nx - cx) * mx > REACH) { nx = cx + mx * Math.max(REACH, (self.rx - cx) * mx); self.vx = 0; }
-        self.rx = nx;
-        cx = Math.round(self.rx);
-        let ny = self.ry + self.vy * sdt;
-        const my = Math.sign(self.vy);
-        if (my && !isWalkable(cx, cy0 + my) && (ny - cy0) * my > REACH) { ny = cy0 + my * Math.max(REACH, (self.ry - cy0) * my); self.vy = 0; }
-        self.ry = ny;
+        const fromX = self.rx, fromY = self.ry;
+        Object.assign(self, moveBody({ x: self.rx, y: self.ry }, { x: self.vx, y: self.vy }, sdt, isWalkable, REACH));
+        // cutting a corner the tile couldn't follow (between a wall and a door, say): don't, rather
+        // than walk in and be pulled back
+        const doorAt = (x: number, y: number) => doorTilesRef.current.has(`${x},${y}`);
+        if (followStep(self, { x: self.rx, y: self.ry }, { x: self.vx, y: self.vy }, isWalkable, doorAt) === 'stuck') {
+          self.ry = fromY; self.vy = 0;
+          if (followStep(self, { x: self.rx, y: self.ry }, { x: self.vx, y: 0 }, isWalkable, doorAt) === 'stuck') { self.rx = fromX; self.vx = 0; }
+        }
         if (!wish && Math.hypot(self.vx, self.vy) < 0.05) self.vx = self.vy = 0; // stands where it stopped
         if (wish && Math.hypot(self.vx, self.vy) < 0.4) { self.heading = Math.atan2(wish[0], wish[1]); } // pushing against a wall: face it
 
-        // the tile follows, a step at a time (the server accepts one tile per move)
-        const tx = Math.round(self.rx), ty = Math.round(self.ry);
-        if ((tx !== self.x || ty !== self.y) && now - lastStepRef.current >= 62) {
-          const ddx = Math.sign(tx - self.x), ddy = Math.sign(ty - self.y);
-          const viaX = ddx !== 0 && isWalkable(self.x + ddx, self.y), viaY = ddy !== 0 && isWalkable(self.x, self.y + ddy);
-          if (viaX || viaY) {
-            if (viaX) self.x += ddx; else self.y += ddy;
+        // the tile follows, a step at a time (the server accepts one tile per move, 60 ms apart)
+        if (now - lastStepRef.current >= FOLLOW_STEP_MS) {
+          const step = followStep(self, { x: self.rx, y: self.ry }, { x: self.vx, y: self.vy }, isWalkable, doorAt);
+          if (step === 'stuck') {
+            // the body cut a corner the tile can't follow: bring it back to its tile
+            self.rx = self.x; self.ry = self.y; self.vx = self.vy = 0;
+          } else if (step) {
+            self.x = step.x;
+            self.y = step.y;
             lastStepRef.current = now;
             paceRef.current = pace;
             moveUser(self.x, self.y);
-          } else {
-            // no way for the tile to follow (should not happen): bring the body back to its tile
-            self.rx = self.x; self.ry = self.y; self.vx = self.vy = 0;
           }
         }
       } else {
@@ -1087,7 +1129,13 @@ const SpaceGrid = ({ id }: { id: string }) => {
           id: ids[i]!, x: a.seat ? a.seat.x : a.rx, y: a.seat ? a.seat.y : a.ry, heading: a.heading, speed: a.speed,
           avatar: a.avatar, seated: !!a.seat, seatFacing: indoors ? Math.PI : 0, self: !!a.self,
         }));
-        world.frame(now, dt, { x: views[0]!.x, y: views[0]!.y }, views);
+        try {
+          world.frame(now, dt, { x: views[0]!.x, y: views[0]!.y }, views);
+        } catch (err) {
+          // keep the loop (and movement) alive; drop to the 2D map
+          console.warn('3D view failed, using the 2D map', err);
+          setGlOk(false);
+        }
         anchor = (a: Actor) => {
           const p = world.project(a.seat ? a.seat.x : a.rx, a.seat ? a.seat.y : a.ry, a.seat ? 0.86 : 1.1);
           // behind the camera: park the label off-screen
@@ -1125,7 +1173,7 @@ const SpaceGrid = ({ id }: { id: string }) => {
       ctx.scale(zoom, zoom);
       ctx.translate(-Math.round(camX), -Math.round(camY));
       const bg = backgroundRef.current;
-      if (bg) {
+      if (bg && bg.width === dims.w * TILE) { // (not the minimap-sized one the 3D view had)
         // blit only the visible part of the (very large) background
         const sx = Math.max(0, Math.floor(camX)), sy = Math.max(0, Math.floor(camY));
         const sw = Math.min(bg.width - sx, Math.ceil(vw) + 2), sh = Math.min(bg.height - sy, Math.ceil(vh) + 2);
@@ -1276,8 +1324,12 @@ const SpaceGrid = ({ id }: { id: string }) => {
   const rectOf = useCallback((sc: ScreenSpot | null): Rect | null => {
     const cam = cameraRef.current;
     if (!sc || !canvasRef.current) return null;
-    const rect3d = worldRef.current?.screenRect(sc.screenId);
-    if (rect3d) return rect3d;
+    if (view3dRef.current) {
+      // in 3D: the room's screen, or outdoors the screen's cut-out; null while it can't be seen
+      const [l, t, r, b] = sc.inset;
+      const w = sc.width * TILE, h = sc.height * TILE;
+      return worldRef.current?.screenRect(sc.screenId, { x: sc.x, y: sc.y, w: sc.width, h: sc.height, inset: [l / w, t / h, r / w, b / h] }) ?? null;
+    }
     const [l, t, r, b] = sc.inset;
     return {
       left: (sc.x * TILE + l - cam.x) * cam.zoom,
@@ -1336,8 +1388,26 @@ const SpaceGrid = ({ id }: { id: string }) => {
     if (!canvas || !self || !dims) return;
     const r = canvas.getBoundingClientRect();
     const cam = cameraRef.current;
-    const picked = worldRef.current?.pick(clientX - r.left, clientY - r.top);
-    if (worldRef.current && !picked) return;
+    const world = worldRef.current, px = clientX - r.left, py = clientY - r.top;
+    if (world) {
+      // clicked on another player's body (in 3D they stand up off the ground): message them
+      // (the one in front, lowest on screen, when two overlap)
+      let hit: { uid: string; a: Actor; at: number } | null = null;
+      for (const [uid, a] of othersRef.current) {
+        const ax = a.seat ? a.seat.x : a.rx, ay = a.seat ? a.seat.y : a.ry;
+        const feet = world.project(ax, ay, 0), head = world.project(ax, ay, a.seat ? 0.86 : 1.0);
+        const tall = feet.y - head.y;
+        if (feet.visible && tall > 4 && py >= head.y - tall * 0.1 && py <= feet.y && Math.abs(px - feet.x) <= tall * 0.3 && (!hit || feet.y > hit.at)) {
+          hit = { uid, a, at: feet.y };
+        }
+      }
+      if (hit) {
+        setDmWith({ userId: hit.uid, username: hit.a.name, avatar: hit.a.avatar });
+        return;
+      }
+    }
+    const picked = world?.pick(px, py);
+    if (world && !picked) return;
     const tx = picked ? picked.x : Math.floor(((clientX - r.left) / cam.zoom + cam.x) / TILE);
     const ty = picked ? picked.y : Math.floor(((clientY - r.top) / cam.zoom + cam.y) / TILE);
     walkToTileRef.current(tx, ty);
@@ -1346,10 +1416,11 @@ const SpaceGrid = ({ id }: { id: string }) => {
     const self = selfRef.current;
     if (!self || !dims) return;
     if (tx < 0 || ty < 0 || tx >= dims.w || ty >= dims.h) return;
-    // clicked another player (their feet tile or the tile their head is drawn on): message them
+    // clicked another player (their feet tile, or on the flat map the tile their head is drawn on): message them
+    const flat = !worldRef.current;
     for (const [uid, a] of othersRef.current) {
       const p = a.seat ?? { x: Math.round(a.rx), y: Math.round(a.ry) };
-      if (tx === p.x && (ty === p.y || ty === p.y - 1)) {
+      if (tx === p.x && (ty === p.y || (flat && ty === p.y - 1))) {
         setDmWith({ userId: uid, username: a.name, avatar: a.avatar });
         return;
       }
@@ -1655,6 +1726,7 @@ const SpaceGrid = ({ id }: { id: string }) => {
         onPointerDown={(e) => {
           if (e.button === 2 && e.pointerType === 'mouse') {
             // right button held: look around for as long as it is down
+            rightHeldRef.current = true;
             if (worldRef.current && !document.pointerLockElement) { holdLookRef.current = true; lockPointer(); }
             return;
           }
@@ -1682,7 +1754,12 @@ const SpaceGrid = ({ id }: { id: string }) => {
         }}
         onPointerCancel={(e) => { pointersRef.current.delete(e.pointerId); pressRef.current = null; }}
         onPointerUp={(e) => {
-          if (e.button === 2 && holdLookRef.current) { holdLookRef.current = false; if (document.pointerLockElement) document.exitPointerLock(); return; }
+          if (e.button === 2) {
+            rightHeldRef.current = false;
+            // not captured yet: holdLookRef stays set, so the capture is let go the moment it's granted
+            if (holdLookRef.current && document.pointerLockElement) { holdLookRef.current = false; document.exitPointerLock(); }
+            return;
+          }
           const p = pressRef.current;
           pressRef.current = null;
           pointersRef.current.delete(e.pointerId);

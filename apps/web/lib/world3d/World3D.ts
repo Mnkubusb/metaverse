@@ -2,8 +2,11 @@ import * as THREE from 'three';
 import { Sky } from 'three/examples/jsm/objects/Sky.js';
 import { Character, CharacterFactory } from './characters';
 import { Materials } from './materials';
-import { BuiltInterior, buildInterior } from './interior';
-import { BuiltWorld, buildWorld } from './scene';
+import { releaseSignTextures } from './buildings';
+import { BuiltInterior, buildInterior, releaseTileTextures } from './interior';
+import { releaseModelTemplates } from './models';
+import { releaseBikeGeometry } from './vehicles';
+import { BuiltWorld, buildWorld, releaseSceneTextures } from './scene';
 import type { ActorView, PlacedElement, SceneData } from './types';
 
 const SUN_DIR = new THREE.Vector3(-0.52, 0.74, 0.43).normalize(); // mid-afternoon, from the south-west
@@ -70,8 +73,13 @@ export class World3D {
   private lastClock = 0;
   private indoors = false;
 
-  constructor(private canvas: HTMLCanvasElement) {
+  /**
+   * `onFail` is told when the view can't go on (the GPU dropped the WebGL context, or the
+   * character models would not load after a few tries), so the page can fall back to the 2D map.
+   */
+  constructor(private canvas: HTMLCanvasElement, private onFail?: (reason: string) => void) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    canvas.addEventListener('webglcontextlost', this.onContextLost);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 0.7;
@@ -123,7 +131,22 @@ export class World3D {
       this.sun.shadow.mapSize.set(1024, 1024);
     }
 
-    this.factory.load().catch((err) => console.warn('characters failed to load', err));
+    this.loadCharacters(0);
+  }
+
+  private onContextLost = (e: Event) => {
+    e.preventDefault();
+    if (!this.disposed) this.onFail?.('the graphics context was lost');
+  };
+
+  /** The character models, retried twice (a dropped download shouldn't leave everyone invisible). */
+  private loadCharacters(attempt: number) {
+    this.factory.load().catch((err) => {
+      if (this.disposed) return;
+      console.warn('characters failed to load', err);
+      if (attempt < 2) setTimeout(() => { if (!this.disposed) this.loadCharacters(attempt + 1); }, 1500 * (attempt + 1));
+      else this.onFail?.('the character models could not be loaded');
+    });
   }
 
   /** The outdoors of a generated map. */
@@ -151,6 +174,7 @@ export class World3D {
    * The request is remembered, so it also applies to a room that is still loading.
    */
   showOnScreen(screenId: string, video: HTMLVideoElement | null) {
+    if (video && this.shown && this.shown.id === screenId && this.shown.video === video) return; // already up
     this.shown = video ? { id: screenId, video } : null;
     this.mountShown();
   }
@@ -275,12 +299,27 @@ export class World3D {
     this.sun.shadow.radius = indoors ? 5 : 1;
   }
 
-  /** Where a watch-party screen's picture is on the page (CSS pixels), or null if this room has no such screen. */
-  screenRect(screenId: string) {
-    const corners = this.room?.screens.get(screenId);
+  /**
+   * Where a watch-party screen's picture is on the page (CSS pixels), or null when it can't be
+   * seen (behind the camera) or isn't in this place. Outdoors the screen is a painted cut-out that
+   * always faces the camera; `cutout` gives its tile rectangle and the picture's share of it.
+   */
+  screenRect(screenId: string, cutout?: { x: number; y: number; w: number; h: number; inset: [number, number, number, number] }) {
+    let corners: THREE.Vector3[] | undefined = this.room?.screens.get(screenId);
+    if (!corners && cutout && this.world && !this.room) {
+      // same placement as the scene's cut-outs: centred on the tiles, standing on the ground near the front
+      const base = new THREE.Vector3(cutout.x + cutout.w / 2, 0, cutout.y + cutout.h - 0.3);
+      const right = new THREE.Vector3().setFromMatrixColumn(this.camera.matrixWorld, 0);
+      const up = new THREE.Vector3().setFromMatrixColumn(this.camera.matrixWorld, 1);
+      const [il, it, ir, ib] = cutout.inset; // fractions of the cut-out
+      corners = [[il, it], [1 - ir, it], [1 - ir, 1 - ib], [il, 1 - ib]].map(([u, v]) =>
+        base.clone().addScaledVector(right, (u! - 0.5) * cutout.w).addScaledVector(up, (1 - v!) * cutout.h));
+    }
     if (!corners) return null;
     let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity;
     for (const c of corners) {
+      // a corner behind the camera would project mirrored into the middle of the view
+      if (this.tmp.copy(c).applyMatrix4(this.camera.matrixWorldInverse).z > -this.camera.near) return null;
       const v = this.tmp.copy(c).project(this.camera);
       const x = (v.x * 0.5 + 0.5) * this.width, y = (-v.y * 0.5 + 0.5) * this.height;
       l = Math.min(l, x); r = Math.max(r, x); t = Math.min(t, y); b = Math.max(b, y);
@@ -296,10 +335,11 @@ export class World3D {
     this.room = null;
     for (const m of this.shownAll) this.scene.remove(m);
     this.ghosted.clear();
+    this.compiledParts = -1;
   }
 
   resize(w: number, h: number, dpr: number) {
-    if (w === this.width && h === this.height) return;
+    if (w === this.width && h === this.height && dpr === this.dpr) return;
     this.width = w;
     this.height = h;
     this.dpr = dpr;
@@ -423,6 +463,7 @@ export class World3D {
           if (a.self) c.markSelf();
           this.people.set(a.id, c);
           this.scene.add(c.group);
+          this.renderer.compile(c.group, this.camera, this.scene);
         }
         c.update(seconds, now, a);
       }
@@ -447,12 +488,13 @@ export class World3D {
       this.shownMesh.scale.set(width, width / aspect, 1);
     }
     this.world?.update(now);
-    // Compile shaders for everything in the world as it arrives (models load after the scene),
-    // not at the moment each thing first comes into view, which would stall a frame mid-walk.
-    const parts = this.world ? this.world.group.children.length + this.people.size : 0;
-    if (parts !== this.compiledParts) {
+    // Compile shaders for the world as its parts arrive (models load after the scene), not at
+    // the moment each thing first comes into view, which would stall a frame mid-walk. People
+    // are compiled one by one as they appear (above).
+    const parts = this.world ? this.world.group.children.length : 0;
+    if (parts !== this.compiledParts && this.world) {
       this.compiledParts = parts;
-      this.renderer.compile(this.scene, this.camera);
+      this.renderer.compile(this.world.group, this.camera, this.scene);
     }
     this.renderer.render(this.scene, this.camera);
   }
@@ -521,11 +563,31 @@ export class World3D {
 
   dispose() {
     this.disposed = true;
+    this.canvas.removeEventListener('webglcontextlost', this.onContextLost);
     for (const id of [...this.people.keys()]) this.removePerson(id);
     this.unload();
+    this.shown = null;
+    this.mountShown(); // takes down the shared screen's meshes and video texture
+    this.factory.dispose();
     this.mats.dispose();
     this.marker.geometry.dispose();
+    (this.marker.material as THREE.Material).dispose();
+    this.sky.geometry.dispose();
+    this.sky.material.dispose();
+    this.sun.shadow.map?.dispose();
+    this.sun.shadow.map = null;
     this.scene.environment?.dispose();
+    // textures shared by every world on the page hold a listener per renderer; free them so this
+    // renderer can go (the next world re-uploads them)
+    releaseSceneTextures();
+    releaseSignTextures();
+    releaseTileTextures();
+    releaseModelTemplates();
+    releaseBikeGeometry();
+    // every Sprite shares one geometry that three.js keeps for the page
+    const sprite = new THREE.Sprite();
+    sprite.geometry.dispose();
+    sprite.material.dispose();
     this.renderer.dispose();
   }
 }

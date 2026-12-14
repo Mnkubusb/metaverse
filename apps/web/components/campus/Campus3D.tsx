@@ -23,7 +23,8 @@ function tourPoint(d: number): { x: number; y: number } {
  * The campus in 3D with students walking it, as a backdrop.
  * - `drift`: a slow tour of the campus (the landing hero).
  * - `gate`: a fixed view of the tile `focus`.
- * Falls back to the flat map where WebGL is missing.
+ * Falls back to the flat map where WebGL is missing, on phones (several megabytes of models for a
+ * backdrop), and for people who ask for reduced motion.
  */
 export default function Campus3D({ mode, focus = [76, 96] }: { mode: 'drift' | 'gate'; focus?: [number, number] }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -34,25 +35,46 @@ export default function Campus3D({ mode, focus = [76, 96] }: { mode: 'drift' | '
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    if (!webglAvailable()) { setFlat(true); return; }
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const phone = window.matchMedia('(pointer: coarse)').matches;
+    if (reduced || phone || !webglAvailable()) { setFlat(true); return; }
     let world: World3D | null = null;
     let raf = 0;
     let cancelled = false;
-    const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    // only drawn while on screen (the landing hero scrolls away)
+    let onScreen = true;
+    const seen = new IntersectionObserver(([e]) => {
+      const was = onScreen;
+      onScreen = !!e?.isIntersecting;
+      if (onScreen && !was && world && !cancelled) { cancelAnimationFrame(raf); raf = requestAnimationFrame(tickRef); }
+    });
+    seen.observe(canvas);
+    let tickRef: FrameRequestCallback = () => undefined;
+    // the flat map instead, letting go of the 3D view's GPU memory and context
+    const fallBack = () => {
+      if (cancelled) return;
+      cancelled = true;
+      cancelAnimationFrame(raf);
+      seen.disconnect();
+      world?.dispose();
+      world = null;
+      setFlat(true);
+    };
 
     fetch('/campus/scenes/gec-bilaspur-campus.json')
       .then((r) => (r.ok ? (r.json() as Promise<SceneData>) : Promise.reject(new Error(String(r.status)))))
       .then((scene) => {
         if (cancelled) return;
-        world = new World3D(canvas);
+        world = new World3D(canvas, fallBack);
         world.load(scene);
         world.cinematic(mode === 'drift' ? 30 : 24, mode === 'drift' ? 21 : 24);
         const t0 = performance.now();
         let last = t0, shown = 0;
         const tick = (now: number) => {
+          if (!onScreen) return; // the observer starts it again
           const dt = Math.min(now - last, 100);
           last = now;
-          const t = still ? 8 : (now - t0) / 1000;
+          const t = (now - t0) / 1000;
           const parent = canvas.parentElement!;
           world!.resize(parent.clientWidth, parent.clientHeight, window.devicePixelRatio || 1);
           const actors: ActorView[] = WALKERS.map((w) => {
@@ -62,21 +84,29 @@ export default function Campus3D({ mode, focus = [76, 96] }: { mode: 'drift' | '
             const back = d > len;
             const p = pointAt(w.route, back ? len * 2 - d : d);
             const heading = { down: 0, right: Math.PI / 2, up: Math.PI, left: -Math.PI / 2 }[p.dir] + (back ? Math.PI : 0);
-            return { id: w.avatar, x: p.x - 0.5, y: p.y - 0.5, heading, speed: still ? 0 : pace, avatar: w.avatar, seated: false, self: false };
+            return { id: w.avatar, x: p.x - 0.5, y: p.y - 0.5, heading, speed: pace, avatar: w.avatar, seated: false, self: false };
           });
           const at = mode === 'drift' ? tourPoint(t * TOUR_SPEED) : { x: fx, y: fy };
-          world!.frame(now, dt, at, actors);
+          try {
+            world!.frame(now, dt, at, actors);
+          } catch (err) {
+            console.warn('3D backdrop failed', err);
+            fallBack();
+            return;
+          }
           if (++shown === 3) setReady(true);
-          if (!still || shown < 40) raf = requestAnimationFrame(tick); // reduced motion: settle, then hold the frame
+          raf = requestAnimationFrame(tick);
         };
+        tickRef = tick;
         raf = requestAnimationFrame(tick);
       })
       .catch((err) => {
         console.warn('3D backdrop unavailable', err);
-        if (!cancelled) setFlat(true);
+        fallBack();
       });
     return () => {
       cancelled = true;
+      seen.disconnect();
       cancelAnimationFrame(raf);
       world?.dispose();
     };

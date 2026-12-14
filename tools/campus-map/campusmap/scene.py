@@ -22,7 +22,10 @@ def _area(points):
 
 
 def inset(points, d):
-    """Polygon moved inwards by d (mitred corners). `points` repeats its first point last."""
+    """Polygon moved inwards by d (mitred corners), or None when d leaves nothing inside.
+
+    `points` repeats its first point last.
+    """
     ring = points[:-1]
     n = len(ring)
     sign = 1 if _area(points) > 0 else -1
@@ -38,7 +41,20 @@ def inset(points, d):
         mx, my = n1[0] + n2[0], n1[1] + n2[1]
         k = d / max(0.35, (mx * n1[0] + my * n1[1]))
         out.append((bx + mx * k, by + my * k))
-    return out + [out[0]]
+    out.append(out[0])
+    # inset past the middle the ring turns inside out: its edges run backwards (or shrink to nothing).
+    # A few short edges at sharp concave corners can flip and still leave a fine courtyard, so this
+    # goes by most of the outline.
+    forward = backward = 0.0
+    for (ax, ay), (bx, by), (px, py), (qx, qy) in zip(points, points[1:], out, out[1:]):
+        length = math.hypot(bx - ax, by - ay)
+        if (bx - ax) * (qx - px) + (by - ay) * (qy - py) > 1e-9:
+            forward += length
+        else:
+            backward += length
+    # past the middle on the narrow side only, the ring flips over instead
+    flipped = _area(out) * sign <= 0
+    return out if forward > backward and not flipped else None
 
 
 def _pts(points):
@@ -77,7 +93,9 @@ def build(lay, map_id):
             d["style"] = f.style or "d"
             h = list(holes.get(f.name, [])) if f.name else []
             if f.yard:
-                h.append(_pts(inset(points, f.yard)))
+                yard = inset(points, f.yard)
+                if yard:
+                    h.append(_pts(yard))
             if h:
                 d["holes"] = h
         if f.name:
@@ -109,4 +127,7 @@ def build(lay, map_id):
         "features": feats,
         "props": props,
         "doors": [{"n": n, "x": x, "y": y} for (n, x, y) in lay.doors],
+        # how many outdoor placements the map has: a space whose own elements differ (edited, or
+        # made from an older version of the map) no longer matches this scene
+        "placements": sum(1 for p in lay.placements if p.area == "main"),
     }

@@ -25,6 +25,8 @@ const FLOORS: Record<string, { colour: string; grout: string; gloss: number } | 
 const WALL_TINT: Record<string, number> = { blue: 0xd3e2ee, pink: 0xf1d9d6, grey: 0xd2d3d4 };
 
 const tileTextures = new Map<string, THREE.CanvasTexture>();
+/** Frees the GPU copies of the floor-tile textures (they upload again when next drawn). */
+export const releaseTileTextures = () => tileTextures.forEach((t) => t.dispose());
 /** Vitrified floor tiles: four to a map tile, each a slightly different shade, thin grout lines. */
 function tileTexture(colour: string, grout: string) {
   const key = colour + grout;

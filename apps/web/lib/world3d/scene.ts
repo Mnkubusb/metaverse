@@ -270,7 +270,6 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
   disposables.push(waterMat);
 
   const blockers: THREE.Object3D[] = [];
-  group.traverse((o) => { if (o.userData.blocker) blockers.push(o); });
   const addSolid = (b: MeshBuilder, m: THREE.Material, cast = true) => {
     if (b.empty) return;
     const geo = b.build();
@@ -442,6 +441,12 @@ function rail(b: MeshBuilder, p: Pt[], off: number) {
     const nx = (-(c[1] - a[1]) / l) * off, nz = ((c[0] - a[0]) / l) * off;
     beam(b, [a[0] + nx, a[1] + nz], [c[0] + nx, c[1] + nz], 0.045, 0.05, 0.022);
   }
+}
+
+/** Frees the GPU copies of textures every outdoor scene shares (they upload again when next drawn). */
+export function releaseSceneTextures() {
+  flagTex?.dispose();
+  leafTex?.dispose();
 }
 
 let flagTex: THREE.CanvasTexture | null = null;

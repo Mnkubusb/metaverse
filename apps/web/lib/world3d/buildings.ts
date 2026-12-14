@@ -236,6 +236,8 @@ function houseDoor(group: THREE.Group, ring: Pt[], mats: Materials, seed: number
 }
 
 const signCache = new Map<string, THREE.CanvasTexture>();
+/** Frees the GPU copies of the name-board textures (they upload again when next drawn). */
+export const releaseSignTextures = () => signCache.forEach((t) => t.dispose());
 /** Painted name board: white capitals on the dark green of Indian institutional signage. */
 export function signTexture(text: string, aspect: number, bg = '#1e6248', fg = '#fafaf6') {
   const key = `${text}|${aspect.toFixed(2)}|${bg}`;

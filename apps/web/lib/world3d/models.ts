@@ -62,6 +62,9 @@ function template(file: string) {
         }
       });
       return { scene: gltf.scene, clips: gltf.animations, size: box.getSize(new THREE.Vector3()), min: box.min.clone(), centre: box.getCenter(new THREE.Vector3()) };
+    }, (err) => {
+      templates.delete(file); // a dropped download is tried again next time the model is wanted
+      throw err;
     });
     templates.set(file, t);
   }
@@ -76,6 +79,7 @@ export interface ModelProp { key: string; x: number; y: number; w: number; h: nu
  */
 export function placeModels(props: ModelProp[], parent: THREE.Group, solid: THREE.Object3D[]) {
   const mixers: THREE.AnimationMixer[] = [];
+  const painted: THREE.Material[] = [];
   let gone = false;
   for (const p of props) {
     const spec = SPECS[p.key]!;
@@ -107,6 +111,7 @@ export function placeModels(props: ModelProp[], parent: THREE.Group, solid: THRE
             c.color.setHex(colour);
             c.roughness = 0.35;
             c.metalness = 0.5;
+            painted.push(c);
             return c;
           };
           mesh.material = Array.isArray(mesh.material) ? mesh.material.map(paint) : paint(mesh.material);
@@ -126,8 +131,25 @@ export function placeModels(props: ModelProp[], parent: THREE.Group, solid: THRE
   }
   return {
     update(dt: number) { for (const m of mixers) m.update(dt); },
-    dispose() { gone = true; mixers.forEach((m) => m.stopAllAction()); },
+    dispose() { gone = true; mixers.forEach((m) => m.stopAllAction()); painted.forEach((m) => m.dispose()); },
   };
+}
+
+/** Frees the GPU copies of the loaded models (kept loaded; they upload again when next drawn). */
+export function releaseModelTemplates() {
+  for (const t of templates.values()) {
+    t.then((tpl) => tpl.scene.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      mesh.geometry.dispose();
+      for (const m of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) disposeMaterial(m);
+    }), () => undefined);
+  }
+}
+
+function disposeMaterial(m: THREE.Material) {
+  for (const v of Object.values(m)) if ((v as THREE.Texture)?.isTexture) (v as THREE.Texture).dispose();
+  m.dispose();
 }
 
 /** Skinned meshes' bounds don't follow their bones; never cull them. */

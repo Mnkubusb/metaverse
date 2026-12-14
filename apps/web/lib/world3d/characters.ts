@@ -251,6 +251,7 @@ export class Character {
     this.group.traverse((o) => {
       const mesh = o as THREE.Mesh;
       if (!mesh.isMesh) return;
+      (mesh as THREE.SkinnedMesh).skeleton?.dispose(); // the cloned skeleton's bone texture
       const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
       mats.forEach((m) => m.dispose());
     });
@@ -261,6 +262,7 @@ export class Character {
 export class CharacterFactory {
   private loaded = new Map<ModelId, Loaded>();
   private pending: Promise<void> | null = null;
+  private gone = false;
 
   load() {
     if (!this.pending) {
@@ -276,10 +278,31 @@ export class CharacterFactory {
         }
         const box = new THREE.Box3().setFromObject(gltf.scene);
         const scale = MODELS[id].height / Math.max(0.01, box.max.y - box.min.y);
+        if (this.gone) return;
         this.loaded.set(id, { scene: gltf.scene, clips, scale });
-      })).then(() => undefined);
+      })).then(() => undefined, (err) => {
+        this.pending = null; // so a later load() tries again
+        throw err;
+      });
     }
     return this.pending;
+  }
+
+  /** Frees the models' geometry, materials and textures (the factory can't be used after). */
+  dispose() {
+    this.gone = true;
+    for (const { scene } of this.loaded.values()) {
+      scene.traverse((o) => {
+        const mesh = o as THREE.Mesh;
+        if (!mesh.isMesh) return;
+        mesh.geometry.dispose();
+        for (const m of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+          for (const v of Object.values(m)) if ((v as THREE.Texture)?.isTexture) (v as THREE.Texture).dispose();
+          m.dispose();
+        }
+      });
+    }
+    this.loaded.clear();
   }
 
   get ready() { return this.loaded.size === Object.keys(MODELS).length; }
