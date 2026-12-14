@@ -81,6 +81,8 @@ with four players in one space: **Manik**, **Harsh**, **Prasoon** and **Piyushma
 over the main gate: they greet each other, chat, walk up to the Main Building and celebrate while the
 camera circles them. [Watch the video](./docs/media/campus-cinematic.mp4) (37 s).
 
+The full documentation is also available as a Word document: [docs/VirtuSpace-Documentation.docx](./docs/VirtuSpace-Documentation.docx).
+
 ### Controls
 
 | Key / input | Action |
