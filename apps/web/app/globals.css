@@ -181,6 +181,14 @@
 .avatar-sprite[data-walking="true"] {
   animation: avatar-walk 0.8s steps(5) infinite;
 }
+/* portraits of the 3D characters: smooth renders, standing frame on the second row */
+.avatar-sprite[data-3d="true"] {
+  image-rendering: auto;
+  background-position: 0 -80px;
+}
+.avatar-sprite[data-3d="true"][data-walking="true"] {
+  background-position-y: 0;
+}
 @keyframes avatar-walk {
   from { background-position-x: 0; }
   to { background-position-x: -400px; }

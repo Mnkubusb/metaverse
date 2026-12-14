@@ -2,7 +2,13 @@
 import React, { useState } from 'react';
 import Link from 'next/link';
 import { Eye, EyeOff } from 'lucide-react';
-import CampusMap from '@/components/campus/CampusMap';
+import dynamic from 'next/dynamic';
+
+// the 3D backdrop (and three.js with it) loads after the page itself
+const Campus3D = dynamic(() => import('@/components/campus/Campus3D'), {
+  ssr: false,
+  loading: () => <div aria-hidden className="absolute inset-0 bg-[#9fc3dc]" />,
+});
 
 // The main gate, where every visitor arrives (the arch and spawn point on the generated map).
 const GATE: [number, number] = [76, 96];
@@ -11,7 +17,7 @@ export default function AuthShell({ title, children }: { title: string; children
   return (
     <div className="font-body grid min-h-svh bg-plate text-asphalt md:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
       <div className="relative h-44 overflow-hidden md:h-auto">
-        <CampusMap mode="gate" focus={GATE} />
+        <Campus3D mode="gate" focus={GATE} />
         <Link
           href="/"
           className="sign-plate absolute left-4 top-4 px-6 py-2 font-pixel text-xl leading-none focus-visible:outline-3 focus-visible:outline-offset-4 focus-visible:outline-plate sm:left-8 sm:top-6"

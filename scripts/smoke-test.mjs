@@ -73,6 +73,8 @@ await step("create a space from the campus map", async () => {
     spaceId = res.body.spaceId;
     const space = await call("GET", `/space/${spaceId}`, null, a.token);
     assert.ok(space.body.elements.length > 1000);
+    // the 3D view picks its scene by the map the space was made from
+    assert.equal(space.body.mapId, "gec-bilaspur-campus");
 });
 
 // Shortest walk between two tiles of one area, using the game's collision rules

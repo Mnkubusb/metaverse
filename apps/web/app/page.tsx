@@ -4,7 +4,13 @@ import React from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '../contexts/authContext';
-import CampusMap from '@/components/campus/CampusMap';
+import dynamic from 'next/dynamic';
+
+// the 3D backdrop (and three.js with it) loads after the page itself
+const Campus3D = dynamic(() => import('@/components/campus/Campus3D'), {
+  ssr: false,
+  loading: () => <div aria-hidden className="absolute inset-0 bg-[#9fc3dc]" />,
+});
 
 const FEATURES = [
   {
@@ -54,7 +60,7 @@ export default function Home() {
   return (
     <div className="font-body bg-plate text-asphalt">
       <section className="relative h-svh min-h-[560px] overflow-hidden">
-        <CampusMap mode="drift" />
+        <Campus3D mode="drift" />
 
         <header className="relative z-10 flex items-center justify-between gap-4 px-4 pt-4 sm:px-8 sm:pt-6">
           <Link href="/" className="sign-plate px-6 py-2 font-pixel text-xl leading-none focus-visible:outline-3 focus-visible:outline-offset-4 focus-visible:outline-plate">
@@ -75,7 +81,7 @@ export default function Home() {
             </h1>
             <div className="mx-3 rounded-b-md bg-plate px-5 pb-5 pt-4 shadow-[0_4px_0_#2e323826] sm:mx-5 sm:px-6">
               <p className="max-w-[46ch] text-lg leading-relaxed">
-                Walk the campus as a pixel character. Get close to a friend and your voice and video switch on; walk away and they switch off.
+                Walk a 3D model of the real campus, built from its map. Get close to a friend and your voice and video switch on; walk away and they switch off.
               </p>
               <div className="mt-4 flex flex-wrap gap-3">
                 <Link

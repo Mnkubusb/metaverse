@@ -1,0 +1,212 @@
+import * as THREE from 'three';
+
+export type Pt = [number, number];
+
+/** Tile coordinates (x right, y down the map) to world: X = x, Z = y, Y up. */
+
+export function signedArea(pts: Pt[]) {
+  let a = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const [x0, y0] = pts[i]!, [x1, y1] = pts[(i + 1) % pts.length]!;
+    a += x0 * y1 - x1 * y0;
+  }
+  return a / 2;
+}
+
+/** Drops a repeated closing point and consecutive duplicates. */
+export function openRing(pts: Pt[]): Pt[] {
+  const out: Pt[] = [];
+  for (const p of pts) {
+    const last = out[out.length - 1];
+    if (!last || Math.hypot(p[0] - last[0], p[1] - last[1]) > 1e-4) out.push(p);
+  }
+  if (out.length > 1) {
+    const a = out[0]!, b = out[out.length - 1]!;
+    if (Math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-4) out.pop();
+  }
+  return out;
+}
+
+/** Polygon grown outwards by d (negative shrinks), mitred corners. Ring without the closing point. */
+export function offsetRing(ring: Pt[], d: number): Pt[] {
+  const n = ring.length;
+  const sign = signedArea(ring) > 0 ? 1 : -1;
+  const out: Pt[] = [];
+  for (let i = 0; i < n; i++) {
+    const a = ring[(i + n - 1) % n]!, b = ring[i]!, c = ring[(i + 1) % n]!;
+    const e1x = b[0] - a[0], e1y = b[1] - a[1], e2x = c[0] - b[0], e2y = c[1] - b[1];
+    const l1 = Math.hypot(e1x, e1y) || 1, l2 = Math.hypot(e2x, e2y) || 1;
+    // outward normals
+    const n1x = (e1y / l1) * sign, n1y = (-e1x / l1) * sign;
+    const n2x = (e2y / l2) * sign, n2y = (-e2x / l2) * sign;
+    const mx = n1x + n2x, my = n1y + n2y;
+    const k = d / Math.max(0.4, mx * n1x + my * n1y);
+    out.push([b[0] + mx * k, b[1] + my * k]);
+  }
+  return out;
+}
+
+/** Collects flat (horizontal) triangles with world-space UVs; one mesh per ground material. */
+export class FlatBuilder {
+  private pos: number[] = [];
+  private uv: number[] = [];
+  constructor(private y: number, private uvScale: number) {}
+
+  private tri(a: Pt, b: Pt, c: Pt) {
+    // wind so the normal points up (+Y)
+    const cross = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    const order = cross > 0 ? [a, c, b] : [a, b, c];
+    for (const p of order) {
+      this.pos.push(p[0], this.y, p[1]);
+      this.uv.push(p[0] / this.uvScale, p[1] / this.uvScale);
+    }
+  }
+
+  polygon(points: Pt[], holes: Pt[][] = []) {
+    const ring = openRing(points);
+    if (ring.length < 3) return;
+    const contour = ring.map(([x, y]) => new THREE.Vector2(x, y));
+    const holeVs = holes.map((h) => openRing(h).map(([x, y]) => new THREE.Vector2(x, y)));
+    const all = [...ring, ...holes.flatMap((h) => openRing(h))];
+    for (const [i, j, k] of THREE.ShapeUtils.triangulateShape(contour, holeVs)) {
+      this.tri(all[i!]!, all[j!]!, all[k!]!);
+    }
+  }
+
+  disc(cx: number, cy: number, r: number, segs = 14) {
+    for (let i = 0; i < segs; i++) {
+      const a0 = (i / segs) * Math.PI * 2, a1 = ((i + 1) / segs) * Math.PI * 2;
+      this.tri([cx, cy], [cx + Math.cos(a0) * r, cy + Math.sin(a0) * r], [cx + Math.cos(a1) * r, cy + Math.sin(a1) * r]);
+    }
+  }
+
+  /** A stroked polyline with round joints and caps. */
+  ribbon(points: Pt[], width: number, caps = true) {
+    const r = width / 2;
+    for (let i = 0; i + 1 < points.length; i++) {
+      const a = points[i]!, b = points[i + 1]!;
+      const dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy);
+      if (l < 1e-4) continue;
+      const nx = (-dy / l) * r, ny = (dx / l) * r;
+      const p0: Pt = [a[0] + nx, a[1] + ny], p1: Pt = [a[0] - nx, a[1] - ny];
+      const p2: Pt = [b[0] - nx, b[1] - ny], p3: Pt = [b[0] + nx, b[1] + ny];
+      this.tri(p0, p1, p2);
+      this.tri(p0, p2, p3);
+    }
+    points.forEach((p, i) => {
+      if (caps || (i > 0 && i < points.length - 1)) this.disc(p[0], p[1], r);
+    });
+  }
+
+  rect(x0: number, y0: number, x1: number, y1: number) {
+    this.tri([x0, y0], [x1, y0], [x1, y1]);
+    this.tri([x0, y0], [x1, y1], [x0, y1]);
+  }
+
+  get empty() { return this.pos.length === 0; }
+
+  build(): THREE.BufferGeometry {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(this.uv, 2));
+    const normals = new Float32Array(this.pos.length);
+    for (let i = 1; i < normals.length; i += 3) normals[i] = 1;
+    g.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+    return g;
+  }
+}
+
+/** Free-form triangle soup with normals and UVs, for walls and other built geometry. */
+export class MeshBuilder {
+  pos: number[] = [];
+  nor: number[] = [];
+  uv: number[] = [];
+
+  /** Quad a-b-c-d (counter-clockwise seen from the front), with UVs for its corners. */
+  quad(a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, d: THREE.Vector3, uvs: [number, number, number, number]) {
+    const n = new THREE.Vector3().subVectors(b, a).cross(new THREE.Vector3().subVectors(d, a)).normalize();
+    const [u0, v0, u1, v1] = uvs;
+    const verts: [THREE.Vector3, number, number][] = [[a, u0, v0], [b, u1, v0], [c, u1, v1], [a, u0, v0], [c, u1, v1], [d, u0, v1]];
+    for (const [p, u, v] of verts) {
+      this.pos.push(p.x, p.y, p.z);
+      this.nor.push(n.x, n.y, n.z);
+      this.uv.push(u, v);
+    }
+  }
+
+  /** One triangle, counter-clockwise seen from its front. */
+  tri(a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3) {
+    const n = new THREE.Vector3().subVectors(b, a).cross(new THREE.Vector3().subVectors(c, a)).normalize();
+    for (const p of [a, b, c]) {
+      this.pos.push(p.x, p.y, p.z);
+      this.nor.push(n.x, n.y, n.z);
+      this.uv.push(p.x, p.z);
+    }
+  }
+
+  /** Vertical wall from (x0,z0) to (x1,z1) between heights y0..y1, facing the right-hand side of the direction of travel. */
+  wall(x0: number, z0: number, x1: number, z1: number, y0: number, y1: number, uvScale = 1, uOffset = 0) {
+    const len = Math.hypot(x1 - x0, z1 - z0);
+    this.quad(
+      new THREE.Vector3(x0, y0, z0), new THREE.Vector3(x1, y0, z1),
+      new THREE.Vector3(x1, y1, z1), new THREE.Vector3(x0, y1, z0),
+      [uOffset / uvScale, y0 / uvScale, (uOffset + len) / uvScale, y1 / uvScale],
+    );
+  }
+
+  /** Axis-aligned box. */
+  box(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, uvScale = 1) {
+    const v = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
+    const s = uvScale;
+    this.quad(v(x0, y0, z1), v(x1, y0, z1), v(x1, y1, z1), v(x0, y1, z1), [x0 / s, y0 / s, x1 / s, y1 / s]); // +Z
+    this.quad(v(x1, y0, z0), v(x0, y0, z0), v(x0, y1, z0), v(x1, y1, z0), [x1 / s, y0 / s, x0 / s, y1 / s]); // -Z
+    this.quad(v(x1, y0, z1), v(x1, y0, z0), v(x1, y1, z0), v(x1, y1, z1), [z1 / s, y0 / s, z0 / s, y1 / s]); // +X
+    this.quad(v(x0, y0, z0), v(x0, y0, z1), v(x0, y1, z1), v(x0, y1, z0), [z0 / s, y0 / s, z1 / s, y1 / s]); // -X
+    this.quad(v(x0, y1, z1), v(x1, y1, z1), v(x1, y1, z0), v(x0, y1, z0), [x0 / s, z1 / s, x1 / s, z0 / s]); // top
+  }
+
+  /** Horizontal polygon (with holes) at height y, facing up. */
+  cap(points: Pt[], holes: Pt[][], y: number, uvScale = 1) {
+    const ring = openRing(points);
+    if (ring.length < 3) return;
+    const hs = holes.map(openRing);
+    const all = [...ring, ...hs.flat()];
+    const tris = THREE.ShapeUtils.triangulateShape(
+      ring.map(([x, z]) => new THREE.Vector2(x, z)), hs.map((h) => h.map(([x, z]) => new THREE.Vector2(x, z))));
+    for (const t of tris) {
+      const [a, b, c] = [all[t[0]!]!, all[t[1]!]!, all[t[2]!]!];
+      const cross = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+      for (const p of cross > 0 ? [a, c, b] : [a, b, c]) {
+        this.pos.push(p[0], y, p[1]);
+        this.nor.push(0, 1, 0);
+        this.uv.push(p[0] / uvScale, p[1] / uvScale);
+      }
+    }
+  }
+
+  get empty() { return this.pos.length === 0; }
+
+  build(): THREE.BufferGeometry {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(this.nor, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(this.uv, 2));
+    return g;
+  }
+}
+
+/** Deterministic 0..1 hash of two integers. */
+export function hash2(ix: number, iy: number, seed = 0) {
+  let n = (Math.imul(ix | 0, 374761393) + Math.imul(iy | 0, 668265263) + Math.imul(seed, 1442695041)) >>> 0;
+  n = Math.imul(n ^ (n >>> 13), 1274126177) >>> 0;
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
+}
+
+/** Smooth value noise, 0..1. */
+export function noise2(x: number, y: number, seed = 0) {
+  const ix = Math.floor(x), iy = Math.floor(y);
+  const fx = x - ix, fy = y - iy;
+  const sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy);
+  const a = hash2(ix, iy, seed), b = hash2(ix + 1, iy, seed), c = hash2(ix, iy + 1, seed), d = hash2(ix + 1, iy + 1, seed);
+  return a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy;
+}

@@ -24,7 +24,7 @@ type Walker = {
 };
 
 // Routes follow real roads, footpaths and courtyards on the generated map.
-const WALKERS: Walker[] = [
+export const WALKERS: Walker[] = [
   { avatar: '/avatars/cse-blue.png', route: [[40, 69.8], [70, 69.8]], speed: 2.1, start: 3 },
   { avatar: '/avatars/rose.png', route: [[69, 70.8], [44, 70.8]], speed: 1.8, start: 6 },
   { avatar: '/avatars/forest.png', route: [[71.5, 72], [71.5, 95]], speed: 1.6, start: 0 },
@@ -35,7 +35,7 @@ const WALKERS: Walker[] = [
   { avatar: '/avatars/charcoal.png', route: [[51.5, 12], [51.5, 44]], speed: 2.4, start: 7 },
 ];
 
-function routeLength(route: [number, number][]) {
+export function routeLength(route: [number, number][]) {
   let len = 0;
   for (let i = 1; i < route.length; i++) {
     len += Math.abs(route[i]![0] - route[i - 1]![0]) + Math.abs(route[i]![1] - route[i - 1]![1]);
@@ -44,7 +44,7 @@ function routeLength(route: [number, number][]) {
 }
 
 // Where a walker is `d` tiles along its route, and which way it faces.
-function pointAt(route: [number, number][], d: number): { x: number; y: number; dir: Direction } {
+export function pointAt(route: [number, number][], d: number): { x: number; y: number; dir: Direction } {
   for (let i = 1; i < route.length; i++) {
     const [ax, ay] = route[i - 1]!;
     const [bx, by] = route[i]!;
