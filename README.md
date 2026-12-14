@@ -72,14 +72,14 @@ Welcome to **VirtuSpace**, a real-time metaverse where users can explore, intera
 
 ## 📸 Preview
 
-### Live demo: four players on the 3D campus
+### Live demo: the 3D campus
 
-[![Manik, Harsh, Prasoon and Piyushmani together on the live 3D campus](./docs/media/team-live-demo.jpg)](./docs/media/team-live-demo.mp4)
+[![Manik, Harsh, Prasoon and Piyushmani on the live 3D campus](./docs/media/campus-cinematic.jpg)](./docs/media/campus-cinematic.mp4)
 
-Recorded on the live site ([metaverse-web-v2.vercel.app](https://metaverse-web-v2.vercel.app)) with four
-players in one space: **Manik**, **Harsh**, **Prasoon** and **Piyushmani**. Each quarter is one player's
-screen. They chat, wave, laugh and party, walk up to the Main Building, and Manik looks around with
-the mouse. [Watch the video](./docs/media/team-live-demo.mp4) (38 s).
+A single-camera, cinematic recording from the live site ([metaverse-web-v2.vercel.app](https://metaverse-web-v2.vercel.app))
+with four players in one space: **Manik**, **Harsh**, **Prasoon** and **Piyushmani**. Late-afternoon light
+over the main gate: they greet each other, chat, walk up to the Main Building and celebrate while the
+camera circles them. [Watch the video](./docs/media/campus-cinematic.mp4) (37 s).
 
 ### Controls
 
