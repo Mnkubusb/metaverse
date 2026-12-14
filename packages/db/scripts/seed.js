@@ -59,8 +59,9 @@ async function seedGeneratedMaps() {
 // board rows, so they are read first and pinned again on the matching board of the new map
 // (repin.js: the same board, else the nearest of the same kind, falling back floor by floor, never
 // past a board's note limit). The space's boards and notes are locked first: a note posted during
-// the rebuild waits and then fails cleanly (its board is gone) instead of being deleted unseen,
-// and a note deleted during it waits and then finds it gone, rather than being brought back.
+// the rebuild waits and then fails cleanly (its board is gone) instead of being deleted unseen.
+// A note deleted during it waits too, then finds the old row gone and the note re-inserted as a
+// new one; notes.js deleteNote (used by the API) looks again and deletes that.
 async function rebuild(spaceId, m) {
     return client.$transaction(async (tx) => {
         await tx.$queryRaw`SELECT id FROM "spaceElements" WHERE "spaceId" = ${spaceId}

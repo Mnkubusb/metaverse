@@ -1,6 +1,7 @@
 import { Router } from "express";
 import rateLimit from "express-rate-limit";
 import client from "@repo/db/client";
+import { deleteNote, isMissingBoardError } from "@repo/db/notes";
 import { userMiddleware } from "../../middleware/user";
 import { getAccess } from "../../access";
 import { NoticeSchema } from "../../types";
@@ -84,8 +85,7 @@ noticeRouter.post("/boards/:boardId/notices", userMiddleware, postLimiter, async
         });
     } catch (err) {
         // the board was replaced meanwhile (the space was rebuilt from a newer map)
-        const e = err as { code?: string; meta?: { field_name?: string } };
-        if (e?.code === "P2003" && String(e.meta?.field_name ?? "").includes("boardId")) {
+        if (isMissingBoardError(err)) {
             res.status(409).json({ message: "This board was just updated. Close it and open it again." });
             return;
         }
@@ -106,6 +106,10 @@ noticeRouter.delete("/notices/:noticeId", userMiddleware, async (req, res) => {
         res.status(403).json({ message: "Only the note's author or the space owner can remove it" });
         return;
     }
-    await client.noticePost.delete({ where: { id: noticeId } });
+    // (a rebuild of the space may have put the note back as a new row meanwhile: deleteNote copes)
+    if (!(await deleteNote(client, noticeId, spaceId))) {
+        res.status(404).json({ message: "Note not found" });
+        return;
+    }
     res.status(200).json({ message: "Note removed" });
 });

@@ -3,17 +3,19 @@
 const assert = require("node:assert/strict");
 const { rebuild, maps, client } = require("../scripts/seed.js");
 const { BOARD_ELEMENT_IDS } = require("../scripts/repin.js");
+const { deleteNote, isMissingBoardError } = require("../notes.js");
 
 const campus = maps.find((m) => m.map.id === "gec-bilaspur-campus");
 let passed = 0;
 async function check(name, fn) { await fn(); passed++; console.log(`ok ${name}`); }
 
 (async () => {
-  const user = await client.user.create({ data: { username: `rebuild-test-${Date.now()}`, password: "x", role: "User" } });
-  const space = await client.space.create({
-    data: { name: "rebuild test", width: 1, height: 1, creatorId: user.id, mapId: campus.map.id, mapVersion: "old" },
-  });
+  let user, space;
   try {
+    user = await client.user.create({ data: { username: `rebuild-test-${Date.now()}`, password: "x", role: "User" } });
+    space = await client.space.create({
+      data: { name: "rebuild test", width: 1, height: 1, creatorId: user.id, mapId: campus.map.id, mapVersion: "old" },
+    });
     await rebuild(space.id, campus);
     const boards = await client.spaceElements.findMany({ where: { spaceId: space.id, elementId: { in: BOARD_ELEMENT_IDS } } });
     assert.ok(boards.length > 2, "the campus has boards");
@@ -53,15 +55,37 @@ async function check(name, fn) { await fn(); passed++; console.log(`ok ${name}`)
       const board = await client.spaceElements.findFirst({ where: { spaceId: space.id, elementId: { in: BOARD_ELEMENT_IDS } } });
       const running = rebuild(space.id, campus);
       const post = client.noticePost.create({ data: { spaceId: space.id, boardId: board.id, authorId: user.id, body: "racing" } })
-        .then(() => "saved", (e) => e.code);
+        .then(() => "saved", (e) => (isMissingBoardError(e) ? "P2003" : `other: ${e.code} ${JSON.stringify(e.meta)}`));
       const [, outcome] = await Promise.all([running, post]);
       const saved = await client.noticePost.findFirst({ where: { spaceId: space.id, body: "racing" } });
       // either it got in before the rebuild (and was carried over) or it was refused with P2003
       assert.ok((outcome === "saved" && saved) || (outcome === "P2003" && !saved), `outcome ${outcome}, saved ${!!saved}`);
     });
+    await check("isMissingBoardError tells a missing board from a missing author", async () => {
+      const board = await client.spaceElements.findFirst({ where: { spaceId: space.id, elementId: { in: BOARD_ELEMENT_IDS } } });
+      const err = (data) => client.noticePost.create({ data }).then(() => null, (e) => e);
+      const noBoard = await err({ spaceId: space.id, boardId: "missing", authorId: user.id, body: "x" });
+      const noAuthor = await err({ spaceId: space.id, boardId: board.id, authorId: "missing", body: "x" });
+      assert.equal(noBoard?.code, "P2003");
+      assert.equal(noAuthor?.code, "P2003");
+      assert.ok(isMissingBoardError(noBoard), JSON.stringify(noBoard.meta));
+      assert.ok(!isMissingBoardError(noAuthor), JSON.stringify(noAuthor.meta));
+    });
+
+    await check("a note deleted while the space is being rebuilt stays deleted", async () => {
+      for (const delay of [0, 30, 100]) {
+        const board = await client.spaceElements.findFirst({ where: { spaceId: space.id, elementId: { in: BOARD_ELEMENT_IDS } } });
+        const n = await client.noticePost.create({ data: { spaceId: space.id, boardId: board.id, authorId: user.id, body: "delete me" } });
+        const running = rebuild(space.id, campus);
+        await new Promise((r) => setTimeout(r, delay));
+        const [, removed] = await Promise.all([running, deleteNote(client, n.id, space.id)]);
+        assert.equal(removed, true, `delay ${delay}`);
+        assert.equal(await client.noticePost.findUnique({ where: { id: n.id } }), null, `delay ${delay}: note came back`);
+      }
+    });
   } finally {
-    await client.space.delete({ where: { id: space.id } });
-    await client.user.delete({ where: { id: user.id } });
+    if (space) await client.space.delete({ where: { id: space.id } });
+    if (user) await client.user.delete({ where: { id: user.id } });
     await client.$disconnect();
   }
   console.log(`${passed} checks passed`);

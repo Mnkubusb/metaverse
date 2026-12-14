@@ -7,7 +7,8 @@
 //      then those above ("in-x-2f" -> "in-x-1f" -> "in-x" -> "in-x-3f")
 //   4. the nearest board of the same kind outdoors ("main")
 //   5. the nearest board of any kind, in the same order of areas
-// Newer notes are placed first, so if every board is full it's the oldest that are dropped.
+// Notes whose board didn't change are placed first (so notes from elsewhere can't push them off),
+// newer before older, so if every board is full it's the oldest that are dropped.
 
 // Must match BOARD_ELEMENT_IDS in apps/http/src/routes/v1/notices.ts (a test checks).
 const BOARD_ELEMENT_IDS = ["campus-notice-board", "campus-sign-welcome", "campus-sign-hostels"];
@@ -44,9 +45,12 @@ function repinNotes(notes, boards, cap = MAX_NOTES_PER_BOARD) {
     const boardAreas = new Set(boards.map((n) => n.area));
     const hasRoom = (n) => (count.get(n.id) ?? 0) < cap;
     const newestFirst = [...notes].sort((a, b) => new Date(b.createdAt ?? 0) - new Date(a.createdAt ?? 0));
-    for (const note of newestFirst) {
+    const same = (n, b) => n.elementId === b.elementId && n.x === b.x && n.y === b.y && n.area === b.area;
+    const unchanged = (note) => boards.some((n) => same(n, note.board));
+    const order = [...newestFirst.filter(unchanged), ...newestFirst.filter((n) => !unchanged(n))];
+    for (const note of order) {
         const b = note.board;
-        let target = boards.find((n) => hasRoom(n) && n.elementId === b.elementId && n.x === b.x && n.y === b.y && n.area === b.area);
+        let target = boards.find((n) => hasRoom(n) && same(n, b));
         const areas = areaOrder(b.area, boardAreas);
         for (const sameKind of [true, false]) {
             for (const area of areas) {

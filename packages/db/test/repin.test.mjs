@@ -69,6 +69,16 @@ check("a board never gets more than the cap; extra notes spill over, the oldest 
   assert.ok(!out.has("a0") && !out.has("a1"));  // the two oldest had nowhere left
 });
 
+check("a board's own notes keep their place ahead of newer notes moved onto it", () => {
+  const notes = [
+    { ...note("own-old", NB, 1, 1, "in-x"), createdAt: new Date(2025, 0, 1) },
+    { ...note("moved-new", NB, 1, 1, "in-x-1f"), createdAt: new Date(2026, 0, 1) },
+  ];
+  const out = repinNotes(notes, [board("ground", NB, 1, 1, "in-x"), board("outside", NB, 9, 9, "main")], 1);
+  assert.equal(out.get("own-old"), "ground");
+  assert.equal(out.get("moved-new"), "outside");
+});
+
 check("board ids and the per-board cap match the API and the web client", () => {
   const api = fs.readFileSync(new URL("../../../apps/http/src/routes/v1/notices.ts", import.meta.url), "utf8");
   const web = fs.readFileSync(new URL("../../../apps/web/lib/interactions.ts", import.meta.url), "utf8");
