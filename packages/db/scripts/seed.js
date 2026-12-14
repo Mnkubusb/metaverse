@@ -57,13 +57,15 @@ async function seedGeneratedMaps() {
 
 // Rebuilds a space from map `m`. Notes pinned on its boards survive: they cascade with the old
 // board rows, so they are read first and pinned again on the matching board of the new map
-// (repin.js: the same board, else the nearest of the same kind, falling back floor by floor).
-// The space's boards are locked first, so a note posted during the rebuild waits for it and then
-// fails cleanly (its board is gone) instead of being deleted unseen.
+// (repin.js: the same board, else the nearest of the same kind, falling back floor by floor, never
+// past a board's note limit). The space's boards and notes are locked first: a note posted during
+// the rebuild waits and then fails cleanly (its board is gone) instead of being deleted unseen,
+// and a note deleted during it waits and then finds it gone, rather than being brought back.
 async function rebuild(spaceId, m) {
     return client.$transaction(async (tx) => {
         await tx.$queryRaw`SELECT id FROM "spaceElements" WHERE "spaceId" = ${spaceId}
                            AND "elementId" = ANY(${BOARD_ELEMENT_IDS}) FOR UPDATE`;
+        await tx.$queryRaw`SELECT id FROM "NoticePost" WHERE "spaceId" = ${spaceId} FOR UPDATE`;
         const notes = await tx.noticePost.findMany({
             where: { spaceId },
             include: { board: { select: { elementId: true, x: true, y: true, area: true } } },
@@ -86,7 +88,7 @@ async function rebuild(spaceId, m) {
             data: notes.filter((n) => target.has(n.id)).map(({ board, ...n }) => ({ ...n, boardId: target.get(n.id) })),
         });
         if (target.size < notes.length) {
-            console.log(`  ${spaceId}: ${notes.length - target.size} note(s) lost: the new map has no notice boards`);
+            console.log(`  ${spaceId}: ${notes.length - target.size} oldest note(s) dropped: the new map's boards are full or missing`);
         }
         return target.size;
     }, { timeout: 120_000 });
@@ -407,9 +409,13 @@ async function main() {
     console.log("Done!");
 }
 
-main()
-    .catch((err) => {
-        console.error(err);
-        process.exitCode = 1;
-    })
-    .finally(() => client.$disconnect());
+if (require.main === module) {
+    main()
+        .catch((err) => {
+            console.error(err);
+            process.exitCode = 1;
+        })
+        .finally(() => client.$disconnect());
+}
+
+module.exports = { rebuild, maps, client };

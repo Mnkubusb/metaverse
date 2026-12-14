@@ -45,10 +45,10 @@ export class ChunkCache<T> {
     this.map.set(key, value);
   }
 
-  /** Drop least recently used chunks not in `inView` until at most `max` remain. */
-  evict(inView: Set<number>) {
+  /** Drop least recently used chunks not in `inView` until at most `limit` (default `max`) remain. */
+  evict(inView: Set<number>, limit = this.max) {
     for (const [key, value] of this.map) {
-      if (this.map.size <= this.max) break;
+      if (this.map.size <= limit) break;
       if (inView.has(key)) continue;
       this.map.delete(key);
       this.release(value);
@@ -65,28 +65,34 @@ export class ChunkCache<T> {
 /**
  * One frame's worth of chunk work. Chunks in `inView` are fetched from the cache, rendering at
  * most `budget` missing ones; spare budget renders chunks from `ring` (the neighbours) ahead of
- * time, but only while the cache has room, so a prefetched chunk is never evicted and drawn again
- * the next frame. Returns each in-view chunk, or undefined when it has to wait for a later frame.
+ * time. Room for them is made by dropping chunks that are neither in view nor in the ring; when
+ * every cached chunk is one of those, prefetching waits, so a prefetched chunk is never dropped
+ * and drawn again the next frame. Returns each in-view chunk, or undefined when it has to wait.
  */
 export function frameChunks<T>(cache: ChunkCache<T>, inView: number[], ring: number[], budget: number,
-  render: (key: number) => T): Map<number, T | undefined> {
+  render: (key: number) => T | undefined): Map<number, T | undefined> {
   const out = new Map<number, T | undefined>();
   for (const key of inView) {
     let v = cache.get(key);
     if (v === undefined && budget > 0) {
       budget--;
-      v = render(key);
-      cache.set(key, v);
+      v = render(key);  // undefined if it couldn't be drawn: tried again next frame
+      if (v !== undefined) cache.set(key, v);
     }
     out.set(key, v);
   }
   const keep = new Set(inView);
-  cache.evict(keep);
+  const near = new Set([...inView, ...ring]);
+  cache.evict(near);  // far chunks go first...
+  cache.evict(keep);  // ...ring chunks only if what's on screen alone overflows the cap
   for (const key of ring) {
-    if (budget <= 0 || cache.size >= cache.capacity) break;
+    if (budget <= 0) break;
     if (keep.has(key) || cache.has(key)) continue;
+    if (cache.size >= cache.capacity) cache.evict(near, cache.capacity - 1);
+    if (cache.size >= cache.capacity) break;
     budget--;
-    cache.set(key, render(key));
+    const v = render(key);
+    if (v !== undefined) cache.set(key, v);
   }
   return out;
 }

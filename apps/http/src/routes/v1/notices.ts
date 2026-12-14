@@ -84,7 +84,8 @@ noticeRouter.post("/boards/:boardId/notices", userMiddleware, postLimiter, async
         });
     } catch (err) {
         // the board was replaced meanwhile (the space was rebuilt from a newer map)
-        if ((err as { code?: string })?.code === "P2003") {
+        const e = err as { code?: string; meta?: { field_name?: string } };
+        if (e?.code === "P2003" && String(e.meta?.field_name ?? "").includes("boardId")) {
             res.status(409).json({ message: "This board was just updated. Close it and open it again." });
             return;
         }

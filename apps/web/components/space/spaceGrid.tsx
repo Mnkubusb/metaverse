@@ -195,13 +195,15 @@ function chunkedBackground(area: string, width: number, height: number, elements
   const coarse = typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches;
   const cache = new ChunkCache<HTMLCanvasElement>(coarse ? 12 : 30, releaseCanvas);
 
-  function render(c: number, r: number) {
+  function render(c: number, r: number): HTMLCanvasElement | undefined {
     const canvas = document.createElement("canvas");
     const x0 = c * CHUNK, y0 = r * CHUNK;
     const w = Math.min(CHUNK, width - x0), h = Math.min(CHUNK, height - y0);
     canvas.width = w * TILE;
     canvas.height = h * TILE;
-    const ctx = canvas.getContext("2d")!;
+    const ctx = canvas.getContext("2d");
+    // null once the browser's canvas memory runs out (Safari): show plain ground, try again later
+    if (!ctx) { releaseCanvas(canvas); return undefined; }
     ctx.imageSmoothingEnabled = false;
     ctx.translate(-x0 * TILE, -y0 * TILE);
     if (ground === 'grass') {
@@ -258,7 +260,8 @@ function chunkedBackground(area: string, width: number, height: number, elements
       const { c0, c1, r0, r1 } = chunkRange((x - CHUNK) * TILE, (y - CHUNK) * TILE, 2 * span, 2 * span, span, cols, rows);
       for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
         const key = r * cols + c;
-        if (!cache.has(key)) cache.set(key, render(c, r));
+        const canvas = cache.has(key) ? undefined : render(c, r);
+        if (canvas) cache.set(key, canvas);
       }
     },
     dispose() {
@@ -587,6 +590,12 @@ const SpaceGrid = ({ id }: { id: string }) => {
     }
     worldRef.current = world;
     return () => { worldRef.current = null; world.dispose(); };
+  }, [view3d]);
+
+  // back to the 2D view: draw the chunks around the player now, not over the next few frames
+  useEffect(() => {
+    const me = selfRef.current;
+    if (!view3d && me) backgroundRef.current?.warm(me.x, me.y);
   }, [view3d]);
   useEffect(() => {
     const world = worldRef.current;

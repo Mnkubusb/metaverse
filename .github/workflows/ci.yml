@@ -85,6 +85,7 @@ jobs:
         run: |
           pnpm --dir packages/db exec prisma migrate deploy
           pnpm --dir packages/db exec node scripts/seed.js
+          node packages/db/test/rebuild.test.js
 
       - name: Start API and WebSocket servers
         run: |

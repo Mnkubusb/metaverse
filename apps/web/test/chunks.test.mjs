@@ -93,6 +93,34 @@ for (const [name, cap, w, h] of [["phone across a chunk corner", 12, 390, 844], 
   });
 }
 
+for (const [name, cap, w, h] of [["1080p", 30, 1920, 1080], ["1440p", 30, 2560, 1440], ["phone", 12, 390, 844]]) {
+  check(`walking: chunks are drawn ahead, not as they come into view (${name})`, () => {
+    const cache = new ChunkCache(cap, () => {});
+    let late = 0, shown = 0;
+    // walk east then south across the 12x12 map at 4 px a frame (a run is ~6 px)
+    const path = [];
+    for (let x = w / 2; x < 11 * SPAN - w / 2; x += 4) path.push([x, 2 * SPAN]);
+    for (let y = 2 * SPAN; y < 11 * SPAN - h / 2; y += 4) path.push([path.at(-1)[0], y]);
+    path.forEach(([cx, cy], f) => {
+      const [inView, ring] = frameKeys(cx - w / 2, cy - h / 2, w, h);
+      const out = frameChunks(cache, inView, ring, 2, (k) => `c${k}`);
+      if (f > 30) { shown += out.size; late += [...out.values()].filter((v) => v === undefined).length; }
+      assert.ok(cache.size <= Math.max(cap, inView.length + 2));
+    });
+    assert.equal(late, 0, `${late} of ${shown} chunk draws showed plain ground`);
+  });
+}
+
+check("a chunk that can't be drawn isn't cached and is tried again", () => {
+  const cache = new ChunkCache(30, () => { throw new Error("nothing to release"); });
+  let fail = true;
+  const out = frameChunks(cache, [1], [], 2, () => (fail ? undefined : "ok"));
+  assert.equal(out.get(1), undefined);
+  assert.equal(cache.size, 0);
+  fail = false;
+  assert.equal(frameChunks(cache, [1], [], 2, () => "ok").get(1), "ok");
+});
+
 check("at most `budget` chunks are rendered in one frame", () => {
   const cache = new ChunkCache(30, () => {});
   let renders = 0;

@@ -501,11 +501,16 @@ export class World3D {
     this.renderer.render(this.scene, this.camera);
   }
 
-  /** Hide the world's far-cull meshes whose bounds lie wholly beyond the fog (fully fogged anyway). */
+  /** Hide the world's far-cull meshes whose bounds lie wholly beyond the fog (fully fogged anyway).
+   *  Their shadows can't reach the view either: the shadow camera covers ~46 around the player. */
   private cullBeyondFog() {
     const list = this.world?.farCull;
     if (!list) return;
-    const limit = this.fog.far + 8, centre = this.cullCentre;
+    // Fog goes by depth along the view, not distance: at the screen's corners a thing is farther
+    // away than its depth, so the distance limit is the fog's end divided by the corner's cosine.
+    const cam = this.camera;
+    const halfDiagonal = Math.atan(Math.tan(THREE.MathUtils.degToRad(cam.fov / 2)) * Math.hypot(1, cam.aspect));
+    const limit = this.fog.far / Math.cos(halfDiagonal) + 8, centre = this.cullCentre;
     for (const m of list) {
       const b = m.boundingSphere;
       if (!b) continue;
