@@ -3,6 +3,11 @@ import { useEffect, useRef, useState } from 'react';
 import CampusMap, { WALKERS, pointAt, routeLength } from './CampusMap';
 import { webglAvailable, World3D, type ActorView, type SceneData } from '@/lib/world3d';
 
+// Tour, focus and walker routes are in tiles of the academic core (the flat overview's map,
+// CampusMap); the 3D scene is the whole campus, where the core's tile (0, 0) is CORE_OFFSET.
+// Keep equal to core_offset() in tools/campus-map/generate.py.
+export const CORE_OFFSET: [number, number] = [117, 48];
+
 // The landing hero's tour: main gate, up past the academic quadrangles, across to the hostels and back.
 const TOUR: [number, number][] = [[76, 98], [71, 84], [58, 70], [70, 58], [88, 62], [98, 82], [88, 100]];
 const TOUR_SPEED = 1.1; // tiles per second
@@ -84,9 +89,10 @@ export default function Campus3D({ mode, focus = [76, 96] }: { mode: 'drift' | '
             const back = d > len;
             const p = pointAt(w.route, back ? len * 2 - d : d);
             const heading = { down: 0, right: Math.PI / 2, up: Math.PI, left: -Math.PI / 2 }[p.dir] + (back ? Math.PI : 0);
-            return { id: w.avatar, x: p.x - 0.5, y: p.y - 0.5, heading, speed: pace, avatar: w.avatar, seated: false, self: false };
+            return { id: w.avatar, x: p.x - 0.5 + CORE_OFFSET[0], y: p.y - 0.5 + CORE_OFFSET[1], heading, speed: pace, avatar: w.avatar, seated: false, self: false };
           });
-          const at = mode === 'drift' ? tourPoint(t * TOUR_SPEED) : { x: fx, y: fy };
+          const core = mode === 'drift' ? tourPoint(t * TOUR_SPEED) : { x: fx, y: fy };
+          const at = { x: core.x + CORE_OFFSET[0], y: core.y + CORE_OFFSET[1] };
           try {
             world!.frame(now, dt, at, actors);
           } catch (err) {

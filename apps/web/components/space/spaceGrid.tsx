@@ -146,6 +146,100 @@ function tintHash(ix: number, iy: number) {
   return ((n ^ (n >>> 16)) & 0xffff) / 0xffff;
 }
 function drawGroundTint(ctx: CanvasRenderingContext2D, width: number, height: number) {
+  const small = groundTintLattice(width, height);
+  ctx.save();
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(small, 0, 0, small.width * TINT_CELL * TILE, small.height * TINT_CELL * TILE);
+  ctx.restore();
+}
+
+// Floor and wall layers never change while you're in a space, so they're drawn once onto
+// offscreen canvases and blitted every frame. A whole campus at TILE pixels a tile is over a
+// hundred megapixels, more than a browser will give one canvas, so the full-size picture is
+// cut into CHUNK-tile squares drawn when they first come into view; only the most recently
+// seen MAX_CHUNKS are kept. The minimap gets its own small picture of the whole area.
+const CHUNK = 32;       // tiles per side of a background chunk (1024 px)
+const MAX_CHUNKS = 30;  // ~4 MB each
+
+type Background = {
+  /** small picture of the whole area for the minimap */
+  mini: HTMLCanvasElement;
+  /** draw world pixels [sx, sx+sw) x [sy, sy+sh) onto ctx, which is in world pixels */
+  draw: (ctx: CanvasRenderingContext2D, sx: number, sy: number, sw: number, sh: number) => void;
+};
+
+/** Everything an area's background needs must be loaded (loadImage) before calling. */
+function chunkedBackground(width: number, height: number, elements: spaceElement[], ground: 'grass' | 'dark', mini: HTMLCanvasElement): Background {
+  const cols = Math.ceil(width / CHUNK), rows = Math.ceil(height / CHUNK);
+  // floor elements first, then walls, each in placement order; indexed by every chunk they touch
+  const layered = ["floor", "wall"].flatMap((layer) => elements.filter((el) => (el.element.layer ?? "floor") === layer));
+  const byChunk: spaceElement[][] = Array.from({ length: cols * rows }, () => []);
+  for (const e of layered) {
+    const c0 = Math.max(0, Math.floor(e.x / CHUNK)), c1 = Math.min(cols - 1, Math.floor((e.x + e.element.width - 1) / CHUNK));
+    const r0 = Math.max(0, Math.floor(e.y / CHUNK)), r1 = Math.min(rows - 1, Math.floor((e.y + e.element.height - 1) / CHUNK));
+    for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) byChunk[r * cols + c]!.push(e);
+  }
+  let tint: HTMLCanvasElement | null = null; // the ground tint lattice, stretched over the whole area
+  const cache = new Map<number, HTMLCanvasElement>();
+
+  function render(c: number, r: number) {
+    const canvas = document.createElement("canvas");
+    const x0 = c * CHUNK, y0 = r * CHUNK;
+    const w = Math.min(CHUNK, width - x0), h = Math.min(CHUNK, height - y0);
+    canvas.width = w * TILE;
+    canvas.height = h * TILE;
+    const ctx = canvas.getContext("2d")!;
+    ctx.imageSmoothingEnabled = false;
+    ctx.translate(-x0 * TILE, -y0 * TILE);
+    if (ground === 'grass') {
+      const tiles = GROUND_TILES.map((u) => imageCache.get(u));
+      for (let y = y0; y < y0 + h; y++) {
+        for (let x = x0; x < x0 + w; x++) {
+          const tile = tiles[groundTile(x, y)];
+          if (ready(tile)) ctx.drawImage(tile, x * TILE, y * TILE, TILE, TILE);
+        }
+      }
+      tint ??= groundTintLattice(width, height);
+      ctx.save();
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(tint, 0, 0, tint.width * TINT_CELL * TILE, tint.height * TINT_CELL * TILE);
+      ctx.restore();
+    } else {
+      ctx.fillStyle = "#18161c";
+      ctx.fillRect(x0 * TILE, y0 * TILE, w * TILE, h * TILE);
+    }
+    for (const e of byChunk[r * cols + c]!) {
+      const img = imageCache.get(e.element.imageUrl);
+      if (ready(img)) ctx.drawImage(img, e.x * TILE, e.y * TILE, e.element.width * TILE, e.element.height * TILE);
+    }
+    return canvas;
+  }
+
+  return {
+    mini,
+    draw(ctx, sx, sy, sw, sh) {
+      const span = CHUNK * TILE;
+      const c0 = Math.max(0, Math.floor(sx / span)), c1 = Math.min(cols - 1, Math.floor((sx + sw - 1) / span));
+      const r0 = Math.max(0, Math.floor(sy / span)), r1 = Math.min(rows - 1, Math.floor((sy + sh - 1) / span));
+      for (let r = r0; r <= r1; r++) {
+        for (let c = c0; c <= c1; c++) {
+          const key = r * cols + c;
+          let canvas = cache.get(key);
+          if (canvas) cache.delete(key); // re-inserted below: the Map's order is least recently used first
+          else canvas = render(c, r);
+          cache.set(key, canvas);
+          ctx.drawImage(canvas, c * span, r * span);
+        }
+      }
+      while (cache.size > MAX_CHUNKS) cache.delete(cache.keys().next().value!);
+    },
+  };
+}
+
+/** The tint lattice as a tiny canvas, one pixel per lattice point (see drawGroundTint). */
+function groundTintLattice(width: number, height: number) {
   const cols = Math.floor(width / TINT_CELL) + 2, rows = Math.floor(height / TINT_CELL) + 2;
   const small = document.createElement("canvas");
   small.width = cols;
@@ -160,16 +254,10 @@ function drawGroundTint(ctx: CanvasRenderingContext2D, width: number, height: nu
     }
   }
   s.putImageData(data, 0, 0);
-  ctx.save();
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = "high";
-  ctx.drawImage(small, 0, 0, cols * TINT_CELL * TILE, rows * TINT_CELL * TILE);
-  ctx.restore();
+  return small;
 }
 
-// Floor and wall layers never change while you're in a space, so they're drawn once
-// onto an offscreen canvas and blitted every frame.
-/** The ground and the floor/wall layers as one picture, `TILE` pixels a tile (fewer when only the minimap needs it). */
+/** The ground and the floor/wall layers as one picture, `px` pixels a tile: used for the minimap. */
 async function renderBackground(width: number, height: number, elements: spaceElement[], ground: 'grass' | 'dark', px = TILE) {
   const canvas = document.createElement("canvas");
   canvas.width = width * px;
@@ -272,7 +360,7 @@ const SpaceGrid = ({ id }: { id: string }) => {
   const [loadingArt, setLoadingArt] = useState(true);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const backgroundRef = useRef<HTMLCanvasElement | null>(null);
+  const backgroundRef = useRef<Background | null>(null);
   const selfRef = useRef<Actor | null>(null);
   const othersRef = useRef<Map<string, Actor>>(new Map());
   const heldRef = useRef<Direction[]>([]);
@@ -500,17 +588,19 @@ const SpaceGrid = ({ id }: { id: string }) => {
     if (!area || !dims || !sceneChecked) return;
     let cancelled = false;
     setLoadingArt(true);
-    const urls = new Set(areaElements.map((e) => e.element.imageUrl));
+    const urls = new Set([...areaElements.map((e) => e.element.imageUrl), ...GROUND_TILES]);
+    const ground = area.ground ?? 'grass';
     Promise.all([...urls].map(loadImage))
-      // the 3D view only needs it for the minimap: a few pixels a tile, not a picture of tens of megapixels
-      .then(() => renderBackground(dims.w, dims.h, areaElements, area.ground ?? 'grass', view3d ? Math.min(TILE, Math.max(2, Math.ceil((MINIMAP_W * 3) / dims.w))) : TILE))
-      .then((bg) => {
+      // the minimap's picture: a few pixels a tile (never more than full size)
+      .then(() => renderBackground(dims.w, dims.h, areaElements, ground, Math.min(TILE, Math.max(2, Math.ceil((MINIMAP_W * 3) / dims.w)))))
+      .then((mini) => {
         if (cancelled) return;
-        backgroundRef.current = bg;
+        // the full-size picture is drawn chunk by chunk as it comes into view (never in the 3D view)
+        backgroundRef.current = chunkedBackground(dims.w, dims.h, areaElements, ground, mini);
         setLoadingArt(false);
       });
     return () => { cancelled = true; };
-  }, [area, areaElements, dims, view3d, sceneChecked]);
+  }, [area, areaElements, dims, sceneChecked]);
 
   const selfAvatar = selfAvatarUrl ?? DEFAULT_AVATAR;
 
@@ -902,7 +992,7 @@ const SpaceGrid = ({ id }: { id: string }) => {
     let lastMinimap = 0;
     const drawMinimap = (self: Actor) => {
       const mini = minimapRef.current;
-      const bg = backgroundRef.current;
+      const bg = backgroundRef.current?.mini;
       if (!mini || !bg) return;
       const dpr = window.devicePixelRatio || 1;
       const w = MINIMAP_W, h = Math.round(MINIMAP_W * dims.h / dims.w);
@@ -910,7 +1000,7 @@ const SpaceGrid = ({ id }: { id: string }) => {
       if (mini.width !== pw || mini.height !== ph) { mini.width = pw; mini.height = ph; }
       const m = mini.getContext("2d")!;
       m.setTransform(dpr, 0, 0, dpr, 0, 0);
-      // the full-size background is tens of megapixels: scale it down once and reuse that
+      // scale the background picture to the minimap's size once and reuse that
       let small = miniBgRef.current;
       if (!small || small.src !== bg || small.canvas.width !== pw) {
         const c = document.createElement('canvas');
@@ -1173,11 +1263,11 @@ const SpaceGrid = ({ id }: { id: string }) => {
       ctx.scale(zoom, zoom);
       ctx.translate(-Math.round(camX), -Math.round(camY));
       const bg = backgroundRef.current;
-      if (bg && bg.width === dims.w * TILE) { // (not the minimap-sized one the 3D view had)
-        // blit only the visible part of the (very large) background
+      if (bg) {
+        // only the chunks in view are drawn (and rendered the first time they're seen)
         const sx = Math.max(0, Math.floor(camX)), sy = Math.max(0, Math.floor(camY));
-        const sw = Math.min(bg.width - sx, Math.ceil(vw) + 2), sh = Math.min(bg.height - sy, Math.ceil(vh) + 2);
-        if (sw > 0 && sh > 0) ctx.drawImage(bg, sx, sy, sw, sh, sx, sy, sw, sh);
+        const sw = Math.min(dims.w * TILE - sx, Math.ceil(vw) + 2), sh = Math.min(dims.h * TILE - sy, Math.ceil(vh) + 2);
+        if (sw > 0 && sh > 0) bg.draw(ctx, sx, sy, sw, sh);
       }
       if (targetRef.current) {
         // a pulsing ring on the tile being walked to

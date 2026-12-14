@@ -283,27 +283,39 @@ def texture(im):
     return out
 
 
-def slice_tiles(im, art=None):
-    """-> (tiles: hash -> PNG bytes, cells: (x, y) -> hash) for every non-empty tile.
+def slice_tiles(im, art=None, block=1, keep=None):
+    """-> (tiles: hash -> PNG bytes, cells: (x, y) -> (hash, w, h)) for every non-empty
+    `block` x `block`-tile square (clipped at the image edge), anchored at its top-left tile.
+    Tiles for which keep(x, y) is false are cleared first. Big squares keep a campus down to
+    a few thousand road placements instead of one per tile.
     Tiles are keyed by the flat image `im` but written from `art` (the textured image,
     default im). Texture is a pure function of the flat tile, so keys, element ids and the
     map JSON stay the same when only the surface art changes, and spaces aren't rebuilt."""
     art = art or im
     tiles, cells = {}, {}
     w, h = im.width // T, im.height // T
-    for y in range(h):
-        for x in range(w):
-            box = (x * T, y * T, (x + 1) * T, (y + 1) * T)
+    if keep is not None:
+        im, art = im.copy(), art.copy()
+        clear = Image.new("RGBA", (T, T), (0, 0, 0, 0))
+        for y in range(h):
+            for x in range(w):
+                if not keep(x, y):
+                    im.paste(clear, (x * T, y * T))
+                    art.paste(clear, (x * T, y * T))
+    for y in range(0, h, block):
+        for x in range(0, w, block):
+            bw, bh = min(block, w - x), min(block, h - y)
+            box = (x * T, y * T, (x + bw) * T, (y + bh) * T)
             tile = im.crop(box)
             if not tile.getbbox():
                 continue
-            raw = tile.tobytes()
-            key = hashlib.sha1(raw).hexdigest()[:10]
+            key = hashlib.sha1(f"{bw}x{bh}".encode() + tile.tobytes()).hexdigest()[:10] if block > 1 \
+                else hashlib.sha1(tile.tobytes()).hexdigest()[:10]
             if key not in tiles:
                 buf = io.BytesIO()
                 art.crop(box).save(buf, "PNG", optimize=True)
                 tiles[key] = buf.getvalue()
-            cells[(x, y)] = key
+            cells[(x, y)] = (key, bw, bh)
     return tiles, cells
 
 

@@ -1,3 +1,10 @@
 The file gec-bilaspur.osm.json contains data from OpenStreetMap.
 © OpenStreetMap contributors. Licensed under the Open Database License (ODbL) 1.0.
 https://www.openstreetmap.org/copyright
+
+The file extra-buildings.json contains building outlines from Overture Maps (release
+2026-11-18.0), which republishes machine-traced footprints from:
+  Google Open Buildings, licensed CC BY 4.0 (https://sites.research.google/open-buildings/)
+  Microsoft Global ML Building Footprints, licensed ODbL 1.0
+    (https://github.com/microsoft/GlobalMLBuildingFootprints)
+https://docs.overturemaps.org/attribution/

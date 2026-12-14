@@ -27,7 +27,28 @@ def test_slice_dedupes_identical_tiles_and_skips_empty_ones():
     assert len(cells) > 0 and all(0 <= x < 20 and 0 <= y < 12 for x, y in cells)
     assert len(tiles) < len(cells)  # straight road = few distinct tiles
     assert all(Image.open(__import__("io").BytesIO(png)).size == (32, 32) for png in tiles.values())
-    assert all(cells[c] in tiles for c in cells)
+    assert all(cells[c][0] in tiles and cells[c][1:] == (1, 1) for c in cells)
+
+
+def test_slice_in_blocks_covers_the_road_with_few_pictures():
+    im = roads.render([road([(0, 5.5), (20, 5.5)])], 20, 12)
+    single_tiles, single = roads.slice_tiles(im)
+    tiles, cells = roads.slice_tiles(im, block=4)
+    assert len(cells) < len(single) / 2
+    # every road tile is inside exactly one block, and blocks are clipped at the edge
+    covered = set()
+    for (x, y), (key, w, h) in cells.items():
+        assert key in tiles and x % 4 == 0 and y % 4 == 0 and x + w <= 20 and y + h <= 12
+        assert Image.open(__import__("io").BytesIO(tiles[key])).size == (w * 32, h * 32)
+        covered |= {(x + dx, y + dy) for dx in range(w) for dy in range(h)}
+    assert set(single) <= covered
+
+
+def test_slice_clears_tiles_it_is_told_not_to_keep():
+    im = roads.render([road([(0, 5.5), (20, 5.5)])], 20, 12)
+    _, all_cells = roads.slice_tiles(im)
+    _, cells = roads.slice_tiles(im, keep=lambda x, y: x >= 10)
+    assert cells and all(x >= 10 for x, _ in cells) and len(cells) < len(all_cells)
 
 
 def test_classify_marks_walkable_road_and_sidewalk_cells():

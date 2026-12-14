@@ -23,6 +23,7 @@ SPRITE_SIZES = {
     "car-v-green": (2, 2), "car-v-gray": (2, 2), "car-v-orange": (2, 2),
     "flag": (1, 2), "gate-pillar": (1, 2), "gate-arch": (5, 2),
     "forest-a": (3, 3), "forest-b": (3, 3), "forest-c": (3, 3),  # canopy blocks rendered by emit
+    "forest-big-a": (6, 6), "forest-big-b": (6, 6), "forest-big-c": (6, 6),
     # hand-made boards kept from the previous map; the notices API finds them by element id
     "notice-board": (2, 2), "sign-welcome": (3, 2), "sign-hostels": (3, 2),
     # legacy hand-drawn props reused by the Bilaspur place maps
@@ -42,6 +43,7 @@ SIGN_W, SIGN_H = 3, 1
 TREE_SPACING = 6
 LAMP_SPACING = 12
 FOREST_MARGIN = 3   # tiles of clear ground around roads, buildings, lawns
+ROAD_BLOCK = 4      # roads are placed as 4x4-tile pictures: a whole campus in ~1.5k placements
 DOOR_APPROACH = 3  # tiles in front of a door kept free of props
 CAR_KEYS = ["car-h-green", "car-h-gray", "car-h-orange"]
 CAR_V_KEYS = ["car-v-green", "car-v-gray", "car-v-orange"]
@@ -277,7 +279,8 @@ def free(grid, lay, x, y, w, h, keep_clear, ground=("grass", "lawn")):
 
 
 def place_ground(lay, grid, rng):
-    tiles, cells = roads.slice_tiles(grid.road_image, getattr(grid, "road_art", None))
+    on_ground = lambda x, y: grid.get(x, y) in ("road", "sidewalk", "grass", *roads.TERRAIN_KINDS)  # noqa: E731
+    tiles, cells = roads.slice_tiles(grid.road_image, getattr(grid, "road_art", None), ROAD_BLOCK, on_ground)
     lay.road_tiles = tiles
     for y in range(grid.height):
         for x in range(grid.width):
@@ -288,9 +291,8 @@ def place_ground(lay, grid, rng):
                 lay.put(c, x, y)
             # grass: the renderer paints the base itself (spaceGrid.tsx GROUND_TILES)
             # building cells get no floor: the wall/roof covers them
-    for (x, y), key in sorted(cells.items()):
-        if grid.get(x, y) in ("road", "sidewalk", "grass", *roads.TERRAIN_KINDS):
-            lay.put(f"road:{key}", x, y, w=1, h=1, image_url=f"/campus/road-{key}.png")
+    for (x, y), (key, w, h) in sorted(cells.items()):
+        lay.put(f"road:{key}", x, y, w=w, h=h, image_url=f"/campus/road-{key}.png")
     # water, tracks and fences block: invisible wall strips over them, one per horizontal run
     for y in range(grid.height):
         x = 0
@@ -372,7 +374,12 @@ def place_props(lay, grid, features, rng, occupied=None, forest=True):
         near |= frontier
     forest = {(x, y) for y in range(grid.height) for x in range(grid.width)
               if grid.cells[y][x] == "grass" and (x, y) not in near}
-    # dense canopy blocks wherever a whole 3x3 is forest, single trees on the fringes
+    # dense canopy blocks wherever a whole 6x6, then 3x3, is forest; single trees on the fringes
+    for y in range(0, grid.height - 5, 6):
+        for x in range(0, grid.width - 5, 6):
+            cells = [(x + dx, y + dy) for dx in range(6) for dy in range(6)]
+            if all(c in forest and c not in occupied for c in cells):
+                take(rng.choice(["forest-big-a", "forest-big-b", "forest-big-c"]), x, y)
     for y in range(0, grid.height - 2, 3):
         for x in range(0, grid.width - 2, 3):
             cells = [(x + dx, y + dy) for dx in range(3) for dy in range(3)]
@@ -521,7 +528,11 @@ def build(features, width, height, rng, plan=None):
     lay.grid = grid
     lay.features = [f for f in features if f.kind != "building"] + buildings
     open_set = open_cells(grid) if grid.find("road") else None
+    placed = set()  # outlines sharing an id were painted as one building: place it once
     for i, f in enumerate(sorted(buildings, key=lambda f: f.osm_id)):
+        if f.osm_id in placed:
+            continue
+        placed.add(f.osm_id)
         place_building(lay, grid, f, f.style or STYLES[i % len(STYLES)], rng, open_set)
         if f.name and (f.template or f.storeys):
             lay.building_meta[f.name] = (f.template, f.storeys or 1)

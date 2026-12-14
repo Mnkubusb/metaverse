@@ -13,11 +13,21 @@ def rect(x0, y0, x1, y1):
 
 def campus():
     feats = [
-        Feature(kind="building", name="Civil Dept", points=rect(5, 5, 15, 12), osm_id=1),
+        # three storeys set explicitly (the real Civil Dept has two) so the stairs tests see a middle floor
+        Feature(kind="building", name="Civil Dept", points=rect(5, 5, 15, 12), osm_id=1, storeys=3),
         Feature(kind="building", name="Amarkantak Hostel", points=rect(20, 5, 30, 12), osm_id=2),
         Feature(kind="road", name=None, points=[(-2, 20.5), (42, 20.5)], osm_id=50, width=3),
     ]
     return layout.build(feats, 40, 30, random.Random(1))
+
+
+def test_real_floor_counts():
+    # only the main academic building has upper floors: its CS/IT side three, the rest two
+    from campusmap.corrections import FLOORS
+    assert FLOORS["CS/IT Block"] == 3
+    assert FLOORS["Main Building"] == FLOORS["Mining Dept"] == FLOORS["Visvesvaraya Hall"] == 2
+    for single in ("CS/IT Annexe", "Canteen", "Workshop", "Amarkantak Hostel", "Girls Hostel"):
+        assert FLOORS.get(single, 1) == 1
 
 
 def test_template_for_names():
@@ -33,7 +43,7 @@ def test_rooms_and_door_mats_both_ways():
     rb = areas.RoomBuilder(lay)
     defs = rb.build()
     assert [a["id"] for a in defs] == ["in-civil-dept", "in-civil-dept-1f", "in-civil-dept-2f",
-                                       "in-amarkantak-hostel", "in-amarkantak-hostel-1f", "in-amarkantak-hostel-2f"]
+                                       "in-amarkantak-hostel"]  # hostels are single-storey
     civil = defs[0]
     w, h = areas.SIZES["dept"]
     assert (civil["width"], civil["height"]) == (w + areas.STAIR_W, h)

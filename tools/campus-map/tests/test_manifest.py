@@ -46,3 +46,13 @@ def test_generated_map_fits_payload_budget():
     data = json.loads((HERE.parents[1] / "packages/db/prisma/maps/gec-bilaspur.json").read_text())
     assert len(data["placements"]) < 15000
     assert not any(p["elementId"] in ("campus-grass", "campus-grass-tuft") for p in data["placements"])
+
+
+def test_landing_page_core_offset_matches_the_web_constant():
+    import re
+    import generate
+    ox, oy, w, h = generate.core_offset()
+    src = (HERE.parents[1] / "apps/web/components/campus/Campus3D.tsx").read_text()
+    assert re.search(r"CORE_OFFSET: \[number, number\] = \[(\d+), (\d+)\]", src).groups() == (str(ox), str(oy))
+    cm = (HERE.parents[1] / "apps/web/components/campus/CampusMap.tsx").read_text()
+    assert f"const MAP_W = {w};" in cm and f"const MAP_H = {h};" in cm

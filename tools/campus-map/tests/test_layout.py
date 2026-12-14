@@ -185,12 +185,17 @@ def test_forest_uses_dense_canopy_blocks():
     lay = layout.build(feats, 40, 40, random.Random(1))
     blocks = [p for p in lay.placements if p.key.startswith("forest-")]
     assert len(blocks) > 40
-    e = lay.elements[blocks[0].key]
-    assert (e.width, e.height, e.layer, e.static) == (3, 3, "wall", True)
+    sizes = set()
+    for p in blocks:
+        e = lay.elements[p.key]
+        assert (e.layer, e.static) == ("wall", True)
+        sizes.add((e.width, e.height))
+    assert sizes == {(6, 6), (3, 3)}  # deep forest in big blocks, its edges in small ones
     covered = set()
     for p in blocks:
-        for dx in range(3):
-            for dy in range(3):
+        e = lay.elements[p.key]
+        for dx in range(e.width):
+            for dy in range(e.height):
                 assert (p.x + dx, p.y + dy) not in covered  # blocks never overlap
                 covered.add((p.x + dx, p.y + dy))
                 assert not (15 <= p.y + dy <= 25)             # margin around the road stays open
@@ -220,3 +225,15 @@ def test_gate_props_stand_on_grass_or_sidewalk_only():
             e = lay.elements[p.key]
             for dx in range(e.width):
                 assert grid.get(p.x + dx, p.y + e.height - 1) in ("grass", "sidewalk"), (p.key, p.x, p.y)
+
+
+def test_outlines_sharing_an_id_are_one_building():
+    from campusmap.geo import Feature
+    a = Feature(kind="building", name="Girls Hostel", points=[(5, 5), (10, 5), (10, 10), (5, 10), (5, 5)], osm_id=7)
+    b = Feature(kind="building", name="Girls Hostel", points=[(10, 5), (15, 5), (15, 10), (10, 10), (10, 5)], osm_id=7)
+    lay = layout.build([a, b, road_h(14.5, -2, 32, width=3)], 30, 20, random.Random(1))
+    assert [d[0] for d in lay.doors] == ["Girls Hostel"]  # one door, one sign
+    spots = [(p.x, p.y, p.area) for p in lay.placements if lay.elements[p.key].layer == "wall"]
+    assert len(spots) == len(set(spots))  # nothing placed twice
+    covered = {(p.x, p.y) for p in lay.placements if p.key.startswith(("wall-", "roof-", "wallbase-", "window-"))}
+    assert (6, 6) in covered and (14, 6) in covered  # both outlines are part of it

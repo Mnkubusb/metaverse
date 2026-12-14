@@ -94,3 +94,65 @@ def test_projector_rotation_turns_a_diagonal_into_a_vertical():
     rx, ry = p45.to_tile(*a); sx, sy = p45.to_tile(*b)
     assert abs(sx - rx) < 0.5 and sy < ry               # now vertical, b above a
     assert p45.width > p0.width and p45.height > p0.height  # rotated bbox needs a bigger map
+
+
+def campus_osm():
+    """A campus outline over the west half of a 0.002-degree box, a building and a campus road
+    inside it, a building and a campus road outside it, and a public road crossing both."""
+    _, outline = square(100, 22.002, 82.0, d=0.002)
+    outline_nodes = [
+        {"type": "node", "id": 100, "lat": 22.002, "lon": 82.0},
+        {"type": "node", "id": 101, "lat": 22.002, "lon": 82.001},
+        {"type": "node", "id": 102, "lat": 22.0, "lon": 82.001},
+        {"type": "node", "id": 103, "lat": 22.0, "lon": 82.0},
+    ]
+    in_nodes, in_ring = square(1, 22.0015, 82.0003)
+    far_nodes, far_ring = square(10, 22.0015, 82.0015)
+    road_nodes = [
+        {"type": "node", "id": 200, "lat": 22.001, "lon": 82.0002}, {"type": "node", "id": 201, "lat": 22.001, "lon": 82.0008},
+        {"type": "node", "id": 202, "lat": 22.001, "lon": 82.0012}, {"type": "node", "id": 203, "lat": 22.001, "lon": 82.0018},
+    ]
+    return {"elements": outline_nodes + in_nodes + far_nodes + road_nodes + [
+        {"type": "way", "id": geo.CAMPUS_WAY, "nodes": outline, "tags": {"amenity": "university", "name": "GEC"}},
+        {"type": "way", "id": 20, "nodes": in_ring, "tags": {"building": "yes"}},
+        {"type": "way", "id": 21, "nodes": far_ring, "tags": {"building": "university"}},
+        {"type": "way", "id": 22, "nodes": [200, 201], "tags": {"highway": "service"}},
+        {"type": "way", "id": 23, "nodes": [202, 203], "tags": {"highway": "service"}},
+        {"type": "way", "id": 24, "nodes": [200, 203], "tags": {"highway": "tertiary"}},
+    ]}
+
+
+def test_load_features_keeps_only_the_campus():
+    feats = geo.load_features(campus_osm(), geo.Projector((82.0, 22.0, 82.002, 22.002)))
+    ids = {f.osm_id for f in feats}
+    assert 20 in ids and 22 in ids         # building and campus road inside the outline
+    assert 21 not in ids and 23 not in ids  # a neighbour's building and road
+    assert 24 in ids                        # public road along the campus: drawn even outside it
+
+
+def extra_ring(lat, lon, d=0.0001):
+    return [[lon, lat], [lon + d, lat], [lon + d, lat - d], [lon, lat - d], [lon, lat]]
+
+
+def test_extra_buildings_named_merged_and_clipped(monkeypatch):
+    monkeypatch.setitem(geo.EXTRA, "gh-1", "Girls Hostel")
+    monkeypatch.setitem(geo.EXTRA, "gh-2", "Girls Hostel")
+    extra = {"buildings": [
+        {"id": "gh-1", "ring": extra_ring(22.0015, 82.0002)},
+        {"id": "gh-2", "ring": extra_ring(22.0015, 82.0004)},
+        {"id": "q-1", "ring": extra_ring(22.0005, 82.0005)},
+        {"id": "far", "ring": extra_ring(22.0015, 82.0015)},  # outside the campus outline
+    ]}
+    feats = geo.load_features(campus_osm(), geo.Projector((82.0, 22.0, 82.002, 22.002)), extra)
+    added = [f for f in feats if f.osm_id >= geo.EXTRA_ID]
+    assert len(added) == 3
+    hostel = [f for f in added if f.name == "Girls Hostel"]
+    assert len(hostel) == 2 and hostel[0].osm_id == hostel[1].osm_id  # two outlines, one building
+    quarters = next(f for f in added if f.name is None)
+    assert quarters.storeys == 1 and quarters.osm_id != hostel[0].osm_id
+    assert hostel[0].storeys == 0  # named: floors come from corrections.FLOORS
+
+
+def test_inside_point_in_polygon():
+    sq = [(0, 0), (1, 0), (1, 1), (0, 1)]
+    assert geo.inside(sq, 0.5, 0.5) and not geo.inside(sq, 1.5, 0.5)

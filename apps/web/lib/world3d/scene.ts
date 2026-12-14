@@ -130,11 +130,14 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
       addTree(pr.x + 0.5, pr.y + 1.5, k === 'tree-a' ? 0 : 1, seed);
       mark(forest, W, H, pr.x, pr.y + 1, 0.45);
     } else if (k.startsWith('forest-')) {
-      for (let i = 0; i < 4; i++) {
-        const cx = pr.x + 0.4 + hash2(seed, 10 + i) * 2.2, cz = pr.y + 0.4 + hash2(seed, 20 + i) * 2.2;
-        addTree(cx, cz, hash2(seed, 30 + i) < 0.62 ? 0 : 1, seed + i * 7919, 1.05);
+      // canopy blocks: 3x3 tiles, or 6x6 in deep forest; four trees per 3x3 of ground
+      const bw = pr.w ?? 3, bh = pr.h ?? 3, n = Math.round((4 * bw * bh) / 9);
+      for (let i = 0; i < n; i++) {
+        // (hash slots 10.., 40.., 70..: up to 16 trees without two trees sharing a slot)
+        const cx = pr.x + 0.4 + hash2(seed, 10 + i) * (bw - 0.8), cz = pr.y + 0.4 + hash2(seed, 40 + i) * (bh - 0.8);
+        addTree(cx, cz, hash2(seed, 70 + i) < 0.62 ? 0 : 1, seed + i * 7919, 1.05);
       }
-      for (let dx = 0; dx < 3; dx++) for (let dy = 0; dy < 3; dy++) mark(forest, W, H, pr.x + dx, pr.y + dy, 1);
+      for (let dx = 0; dx < bw; dx++) for (let dy = 0; dy < bh; dy++) mark(forest, W, H, pr.x + dx, pr.y + dy, 1);
     } else if (k === 'lamp' || k === 'lamp-post') {
       const x = pr.x + 0.5, z = pr.y + 1.5;
       metal.box(x - 0.035, 0, z - 0.035, x + 0.035, 2.0, z + 0.035);

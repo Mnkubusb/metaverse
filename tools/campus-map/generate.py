@@ -5,6 +5,7 @@ walk-in interior for every named building.
 
 Inputs
   tools/campus-map/osm/gec-bilaspur.osm.json   fetched by fetch_osm.py (ODbL)
+  tools/campus-map/osm/extra-buildings.json    satellite-traced outlines OSM lacks, fetch_buildings.py
   apps/web/public/campus/*.png                  sliced by fetch_sprites.py from tiles.toml
   tools/campus-map/interiors.py                 room art + templates (classroom, lab, hostel ...)
 
@@ -12,7 +13,7 @@ Outputs
   packages/db/prisma/maps/gec-bilaspur.json     map (+ areas) / elements / placements for the seed
   apps/web/public/campus/road-*.png             rendered road tiles, forest-*.png canopy blocks,
                                                 sign-*.png name boards, interior sprites
-  apps/web/public/campus/overview.png           full outdoor render used by the landing page
+  apps/web/public/campus/overview.png           the academic core of the outdoor render, for the landing page
   apps/web/public/campus/gec-bilaspur-thumb.png thumbnail shown in the space creator
   tools/campus-map/preview.png                  same as overview, for eyeballing
   tools/campus-map/preview-interiors.png        every room on one sheet
@@ -44,10 +45,25 @@ from campusmap import areas, emit, geo, layout, places, props, reach, scene, tex
 ROOT = Path(__file__).resolve().parents[2]
 PUBLIC = ROOT / "apps/web/public/campus"
 OSM = Path(__file__).resolve().parent / "osm/gec-bilaspur.osm.json"
+EXTRA = Path(__file__).resolve().parent / "osm/extra-buildings.json"  # fetch_buildings.py
 MAP_JSON = ROOT / "packages/db/prisma/maps/gec-bilaspur.json"
 PREVIEW = Path(__file__).resolve().parent / "preview.png"
 PLACES_PREVIEW = Path(__file__).resolve().parent / "places-preview"
 SCENES = PUBLIC / "scenes"   # vector scenes for the 3D view
+
+# The landing page shows the academic core, the area the first campus map covered: its walkers'
+# routes and the 3D tour (components/campus) use tile coordinates of that old map, so the
+# overview is cut from the full map at the old map's origin. Keep CORE_OFFSET in
+# apps/web/components/campus/Campus3D.tsx equal to core_offset().
+CORE_BBOX = (82.1280, 22.1340, 82.1330, 22.1385)
+
+
+def core_offset():
+    """Full-map tile coordinates of the core map's tile (0, 0), and the core map's size."""
+    x, y = geo.Projector().to_tile(CORE_BBOX[3], CORE_BBOX[0])
+    core = geo.Projector(CORE_BBOX)
+    return round(x) - geo.MARGIN, round(y) - geo.MARGIN, core.width, core.height
+
 
 MAP_ID = "gec-bilaspur-campus"
 MAP_NAME = "GEC Bilaspur Campus"
@@ -56,7 +72,7 @@ THUMB = "/campus/gec-bilaspur-thumb.png"
 
 def build_campus():
     proj = geo.Projector()
-    features = geo.load_features(json.loads(OSM.read_text()), proj)
+    features = geo.load_features(json.loads(OSM.read_text()), proj, json.loads(EXTRA.read_text()))
     lay = layout.build(features, proj.width, proj.height, random.Random(42))
     rooms = areas.RoomBuilder(lay)
     return MAP_ID, MAP_NAME, THUMB, lay, rooms, rooms.build()
@@ -99,7 +115,9 @@ def main():
         preview = emit.render_preview(lay, PUBLIC)
         if map_id == MAP_ID:
             preview.save(PREVIEW, optimize=True)
-            preview.convert("RGB").save(PUBLIC / "overview.png", optimize=True)
+            ox, oy, cw, ch = core_offset()
+            T = emit.T
+            preview.crop((ox * T, oy * T, (ox + cw) * T, (oy + ch) * T)).convert("RGB").save(PUBLIC / "overview.png", optimize=True)
             emit.render_interiors_sheet(lay, PUBLIC, area_defs).save(PREVIEW.with_name("preview-interiors.png"), optimize=True)
             out = MAP_JSON
         else:
@@ -107,7 +125,8 @@ def main():
             if area_defs:
                 emit.render_interiors_sheet(lay, PUBLIC, area_defs).save(PLACES_PREVIEW / f"{map_id}-interiors.png", optimize=True)
             out = MAP_JSON.parent / f"{map_id}.json"
-        preview.resize((lay.width * 4, lay.height * 4), Image.LANCZOS).convert("RGB").save(PUBLIC / thumb.rsplit("/", 1)[-1], optimize=True)
+        k = min(4, 720 / max(lay.width, lay.height))  # 4 px a tile, at most 720 px across
+        preview.resize((round(lay.width * k), round(lay.height * k)), Image.LANCZOS).convert("RGB").save(PUBLIC / thumb.rsplit("/", 1)[-1], optimize=True)
         out.write_text(json.dumps(emit.to_json(lay, map_id, name, thumb, area_defs), indent=1) + "\n")
         SCENES.mkdir(exist_ok=True)
         (SCENES / f"{map_id}.json").write_text(json.dumps(scene.build(lay, map_id), separators=(",", ":")) + "\n")

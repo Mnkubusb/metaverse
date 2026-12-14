@@ -217,24 +217,27 @@ def portal_to_json(pt):
 
 
 FOREST_VARIANTS = ["forest-a", "forest-b", "forest-c"]
+BIG_FOREST_VARIANTS = ["forest-big-a", "forest-big-b", "forest-big-c"]  # 6x6, for deep forest
 
 
 def render_forest_blocks(public_campus_dir, rng, trees_per_block=9):
-    """3x3-tile canopy sprites composited from the roadside tree sprites; written next to
-    the sliced tiles so the map can cover large forest areas with few placements."""
+    """Canopy sprites composited from the roadside tree sprites, written next to the sliced
+    tiles so the map can cover large forest areas with few placements: 3x3-tile blocks
+    (FOREST_VARIANTS) and 6x6-tile ones (BIG_FOREST_VARIANTS) with a tree in every cell."""
     trees = [Image.open(public_campus_dir / f"{n}.png").convert("RGBA") for n in ("tree-a", "tree-b")]
     names = []
-    for name in FOREST_VARIANTS:
-        im = Image.new("RGBA", (3 * T, 3 * T), (0, 0, 0, 0))
-        spots = [(cx, cy) for cy in range(3) for cx in range(3)]
-        rng.shuffle(spots)
-        for cx, cy in sorted(spots[:trees_per_block], key=lambda s: s[1]):  # back rows first
-            tree = rng.choice(trees)
-            x = cx * T + rng.randint(-6, 6)
-            y = cy * T - T + rng.randint(-4, 4)  # trees are 2 tall; their bottom row is the cell
-            im.alpha_composite(tree, (max(0, min(3 * T - tree.width, x)), max(0, min(3 * T - tree.height, y))))
-        im.save(public_campus_dir / f"{name}.png", optimize=True)
-        names.append(name)
+    for size, variants, count in ((3, FOREST_VARIANTS, trees_per_block), (6, BIG_FOREST_VARIANTS, 36)):
+        for name in variants:
+            im = Image.new("RGBA", (size * T, size * T), (0, 0, 0, 0))
+            spots = [(cx, cy) for cy in range(size) for cx in range(size)]
+            rng.shuffle(spots)
+            for cx, cy in sorted(spots[:count], key=lambda s: s[1]):  # back rows first
+                tree = rng.choice(trees)
+                x = cx * T + rng.randint(-6, 6)
+                y = cy * T - T + rng.randint(-4, 4)  # trees are 2 tall; their bottom row is the cell
+                im.alpha_composite(tree, (max(0, min(size * T - tree.width, x)), max(0, min(size * T - tree.height, y))))
+            im.save(public_campus_dir / f"{name}.png", optimize=True)
+            names.append(name)
     return names
 
 
