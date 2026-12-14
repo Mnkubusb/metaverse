@@ -1,7 +1,7 @@
 // The 2D background's chunk bookkeeping (lib/chunks.ts).
 // Run: node --experimental-strip-types apps/web/test/chunks.test.mjs
 import assert from "node:assert/strict";
-import { ChunkCache, chunkRange } from "../lib/chunks.ts";
+import { ChunkCache, chunkRange, frameChunks } from "../lib/chunks.ts";
 
 let passed = 0;
 function check(name, fn) { fn(); passed++; console.log(`ok ${name}`); }
@@ -64,6 +64,42 @@ check("replacing a chunk releases the old one; clear releases all", () => {
   cache.clear();
   assert.deepEqual(released.sort(), ["new", "old", "x"]);
   assert.equal(cache.size, 0);
+});
+
+// the renderer's frame: in-view chunks plus a one-chunk ring around them, on a 12x12 map
+function frameKeys(sx, sy, sw, sh) {
+  const { c0, c1, r0, r1 } = chunkRange(sx, sy, sw, sh, SPAN, 12, 12);
+  const inView = [], ring = [];
+  for (let r = r0 - 1; r <= r1 + 1; r++) for (let c = c0 - 1; c <= c1 + 1; c++) {
+    if (c < 0 || r < 0 || c >= 12 || r >= 12) continue;
+    (c >= c0 && c <= c1 && r >= r0 && r <= r1 ? inView : ring).push(r * 12 + c);
+  }
+  return [inView, ring];
+}
+
+for (const [name, cap, w, h] of [["phone across a chunk corner", 12, 390, 844], ["tablet", 12, 1024, 1366],
+  ["4K across a chunk corner", 30, 3840, 2160], ["1080p", 30, 1920, 1080]]) {
+  check(`a steady view stops rendering: ${name}`, () => {
+    const cache = new ChunkCache(cap, () => {});
+    let renders = 0;
+    const [inView, ring] = frameKeys(5 * SPAN - w / 2, 5 * SPAN - h / 2, w, h);
+    for (let f = 0; f < 200; f++) {
+      const before = renders;
+      const out = frameChunks(cache, inView, ring, 2, (k) => { renders++; return `c${k}`; });
+      if (f >= 40) assert.equal(renders, before, `frame ${f} rendered again`);
+      if (f >= 40) assert.ok([...out.values()].every(Boolean), "every chunk in view is drawn");
+    }
+    assert.ok(renders <= inView.length + ring.length);
+  });
+}
+
+check("at most `budget` chunks are rendered in one frame", () => {
+  const cache = new ChunkCache(30, () => {});
+  let renders = 0;
+  const [inView, ring] = frameKeys(0, 0, 3840, 2160);
+  const out = frameChunks(cache, inView, ring, 2, (k) => { renders++; return k; });
+  assert.equal(renders, 2);
+  assert.equal([...out.values()].filter((v) => v === undefined).length, inView.length - 2); // the rest wait
 });
 
 console.log(`${passed} checks passed`);

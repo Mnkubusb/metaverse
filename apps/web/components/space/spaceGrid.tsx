@@ -6,7 +6,7 @@ import { MAIN_AREA, useWebSocket } from '../../contexts/WebSocketsContexts';
 import { useAuth } from '../../contexts/authContext';
 import { spaceElement } from './SpaceElement';
 import { buildWalkability } from '@/lib/collision';
-import { ChunkCache, chunkRange } from '@/lib/chunks';
+import { ChunkCache, chunkRange, frameChunks } from '@/lib/chunks';
 import ChatPanel from './ChatPanel';
 import AvatarPicker, { AvatarSprite } from '../avatar/AvatarPicker';
 import { EMOTES, emojiFor } from '@/lib/emotes';
@@ -235,38 +235,23 @@ function chunkedBackground(area: string, width: number, height: number, elements
     draw(ctx, sx, sy, sw, sh) {
       if (disposed) return;
       const { c0, c1, r0, r1 } = chunkRange(sx, sy, sw, sh, span, cols, rows);
-      const inView = new Set<number>();
-      let budget = NEW_CHUNKS_PER_FRAME;
-      for (let r = r0; r <= r1; r++) {
-        for (let c = c0; c <= c1; c++) {
-          const key = r * cols + c;
-          inView.add(key);
-          let canvas = cache.get(key);
-          if (!canvas && budget > 0) {
-            budget--;
-            canvas = render(c, r);
-            cache.set(key, canvas);
-          }
-          if (canvas) {
-            ctx.drawImage(canvas, c * span, r * span);
-          } else {
-            ctx.fillStyle = GROUND_FILL[ground];
-            ctx.fillRect(c * span, r * span, Math.min(span, (width - c * CHUNK) * TILE), Math.min(span, (height - r * CHUNK) * TILE));
-          }
-        }
-      }
-      // spare budget: draw a neighbouring chunk ahead of time, so walking on rarely waits
-      for (let r = r0 - 1; r <= r1 + 1 && budget > 0; r++) {
-        for (let c = c0 - 1; c <= c1 + 1 && budget > 0; c++) {
+      const inView: number[] = [], ring: number[] = [];
+      for (let r = r0 - 1; r <= r1 + 1; r++) {
+        for (let c = c0 - 1; c <= c1 + 1; c++) {
           if (c < 0 || r < 0 || c >= cols || r >= rows) continue;
-          const key = r * cols + c;
-          if (inView.has(key) || cache.has(key)) continue;
-          budget--;
-          cache.set(key, render(c, r));
-          inView.add(key); // (just drawn: don't evict it straight away)
+          (c >= c0 && c <= c1 && r >= r0 && r <= r1 ? inView : ring).push(r * cols + c);
         }
       }
-      cache.evict(inView);
+      const drawn = frameChunks(cache, inView, ring, NEW_CHUNKS_PER_FRAME, (key) => render(key % cols, Math.floor(key / cols)));
+      for (const [key, canvas] of drawn) {
+        const c = key % cols, r = Math.floor(key / cols);
+        if (canvas) {
+          ctx.drawImage(canvas, c * span, r * span);
+        } else {
+          ctx.fillStyle = GROUND_FILL[ground];
+          ctx.fillRect(c * span, r * span, Math.min(span, (width - c * CHUNK) * TILE), Math.min(span, (height - r * CHUNK) * TILE));
+        }
+      }
     },
     warm(x, y) {
       if (disposed) return;
@@ -303,8 +288,9 @@ function groundTintLattice(width: number, height: number) {
   return small;
 }
 
-/** The ground and the floor/wall layers as one picture, `px` pixels a tile: used for the minimap. */
-async function renderBackground(width: number, height: number, elements: spaceElement[], ground: 'grass' | 'dark', px = TILE) {
+/** The ground and the floor/wall layers as one picture, `px` pixels a tile: used for the minimap.
+ *  Everything it draws must be loaded (loadImage) first. */
+function renderBackground(width: number, height: number, elements: spaceElement[], ground: 'grass' | 'dark', px = TILE) {
   const canvas = document.createElement("canvas");
   canvas.width = width * px;
   canvas.height = height * px;
@@ -312,8 +298,8 @@ async function renderBackground(width: number, height: number, elements: spaceEl
   ctx.imageSmoothingEnabled = false;
   ctx.scale(px / TILE, px / TILE);
 
-  if (ground === 'grass') {
-    const tiles = await Promise.all(GROUND_TILES.map(loadImage));
+  if (ground === 'grass' && px >= TILE / 4) {
+    const tiles = GROUND_TILES.map((u) => imageCache.get(u));
     for (let y = 0; y < height; y++) {
       for (let x = 0; x < width; x++) {
         const tile = tiles[groundTile(x, y)];
@@ -322,12 +308,14 @@ async function renderBackground(width: number, height: number, elements: spaceEl
     }
     drawGroundTint(ctx, width, height);
   } else {
-    ctx.fillStyle = "#18161c";
+    // a few pixels a tile (the minimap of a big map): the grass tiles' detail wouldn't show
+    ctx.fillStyle = GROUND_FILL[ground];
     ctx.fillRect(0, 0, width * TILE, height * TILE); // (in tile pixels: the context is scaled)
+    if (ground === 'grass') drawGroundTint(ctx, width, height);
   }
   for (const layer of ["floor", "wall"]) {
     for (const e of elements.filter((el) => (el.element.layer ?? "floor") === layer)) {
-      const img = await loadImage(e.element.imageUrl);
+      const img = imageCache.get(e.element.imageUrl);
       if (ready(img)) ctx.drawImage(img, e.x * TILE, e.y * TILE, e.element.width * TILE, e.element.height * TILE);
     }
   }
@@ -644,7 +632,7 @@ const SpaceGrid = ({ id }: { id: string }) => {
       // the minimap's picture: a few pixels a tile (never more than full size)
       .then(() => renderBackground(dims.w, dims.h, areaElements, ground, Math.min(TILE, Math.max(2, Math.ceil((MINIMAP_W * 3) / dims.w)))))
       .then((mini) => {
-        if (cancelled) return;
+        if (cancelled) { releaseCanvas(mini); return; }
         // the full-size picture is drawn chunk by chunk as it comes into view (never in the 3D view)
         const bg = chunkedBackground(area.id, dims.w, dims.h, areaElements, ground, mini);
         const me = selfRef.current;

@@ -64,6 +64,7 @@ jobs:
           node --experimental-strip-types apps/web/test/chunks.test.mjs
           node apps/ws/test/blocked-tiles.test.mjs
           node apps/ws/test/move-limit.test.mjs
+          node packages/db/test/repin.test.mjs
 
       - uses: astral-sh/setup-uv@v6
 

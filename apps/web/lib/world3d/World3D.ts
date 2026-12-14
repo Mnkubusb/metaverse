@@ -30,6 +30,7 @@ export class World3D {
   private sun = new THREE.DirectionalLight(0xfff1dc, 3.1);
   private mats: Materials;
   private world: BuiltWorld | null = null;
+  private cullCentre = new THREE.Vector3();
   private room: BuiltInterior | null = null;
   private sky = new Sky();
   private hemi = new THREE.HemisphereLight(0xcfe4ff, 0x6b7a4a, 0.75);
@@ -496,7 +497,21 @@ export class World3D {
       this.compiledParts = parts;
       this.renderer.compile(this.world.group, this.camera, this.scene);
     }
+    this.cullBeyondFog();
     this.renderer.render(this.scene, this.camera);
+  }
+
+  /** Hide the world's far-cull meshes whose bounds lie wholly beyond the fog (fully fogged anyway). */
+  private cullBeyondFog() {
+    const list = this.world?.farCull;
+    if (!list) return;
+    const limit = this.fog.far + 8, centre = this.cullCentre;
+    for (const m of list) {
+      const b = m.boundingSphere;
+      if (!b) continue;
+      centre.copy(b.center).applyMatrix4(m.matrixWorld);
+      m.visible = centre.distanceTo(this.camera.position) - b.radius < limit;
+    }
   }
 
   /** Half a minute of grace after loading, then: sharper shadows and full resolution only if frames stay quick. */

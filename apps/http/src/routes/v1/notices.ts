@@ -77,9 +77,19 @@ noticeRouter.post("/boards/:boardId/notices", userMiddleware, postLimiter, async
         res.status(409).json({ message: "This board is full. Remove an old note first." });
         return;
     }
-    const notice = await client.noticePost.create({
-        data: { spaceId, boardId, authorId: req.userId, body: parsed.data.body, color: parsed.data.color },
-    });
+    let notice;
+    try {
+        notice = await client.noticePost.create({
+            data: { spaceId, boardId, authorId: req.userId, body: parsed.data.body, color: parsed.data.color },
+        });
+    } catch (err) {
+        // the board was replaced meanwhile (the space was rebuilt from a newer map)
+        if ((err as { code?: string })?.code === "P2003") {
+            res.status(409).json({ message: "This board was just updated. Close it and open it again." });
+            return;
+        }
+        throw err;
+    }
     res.status(200).json({ id: notice.id });
 });
 

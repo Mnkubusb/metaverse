@@ -27,6 +27,7 @@ export class ChunkCache<T> {
   }
 
   get size() { return this.map.size; }
+  get capacity() { return this.max; }
 
   /** The chunk, marked most recently used, or undefined. */
   get(key: number): T | undefined {
@@ -59,4 +60,33 @@ export class ChunkCache<T> {
     for (const value of this.map.values()) this.release(value);
     this.map.clear();
   }
+}
+
+/**
+ * One frame's worth of chunk work. Chunks in `inView` are fetched from the cache, rendering at
+ * most `budget` missing ones; spare budget renders chunks from `ring` (the neighbours) ahead of
+ * time, but only while the cache has room, so a prefetched chunk is never evicted and drawn again
+ * the next frame. Returns each in-view chunk, or undefined when it has to wait for a later frame.
+ */
+export function frameChunks<T>(cache: ChunkCache<T>, inView: number[], ring: number[], budget: number,
+  render: (key: number) => T): Map<number, T | undefined> {
+  const out = new Map<number, T | undefined>();
+  for (const key of inView) {
+    let v = cache.get(key);
+    if (v === undefined && budget > 0) {
+      budget--;
+      v = render(key);
+      cache.set(key, v);
+    }
+    out.set(key, v);
+  }
+  const keep = new Set(inView);
+  cache.evict(keep);
+  for (const key of ring) {
+    if (budget <= 0 || cache.size >= cache.capacity) break;
+    if (keep.has(key) || cache.has(key)) continue;
+    budget--;
+    cache.set(key, render(key));
+  }
+  return out;
 }

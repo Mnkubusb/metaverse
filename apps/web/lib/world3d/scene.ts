@@ -18,6 +18,8 @@ export interface BuiltWorld {
   blockers?: THREE.Object3D[];
   /** pools of lamplight on the ground, shown after dark */
   lampGlow?: THREE.Object3D;
+  /** many small meshes (tree chunks): hidden when wholly beyond the fog, where they'd only cost triangles */
+  farCull?: THREE.InstancedMesh[];
   update(time: number): void;
   dispose(): void;
 }
@@ -377,6 +379,7 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
     buildings,
     blockers,
     lampGlow,
+    farCull: treeMeshes,
     update(time: number) {
       const dt = Math.min(0.1, (time - lastT) / 1000);
       lastT = time;

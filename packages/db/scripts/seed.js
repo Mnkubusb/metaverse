@@ -6,6 +6,7 @@ const path = require("path");
 const fs = require("fs");
 const crypto = require("crypto");
 const client = require("../client.js");
+const { repinNotes, BOARD_ELEMENT_IDS } = require("./repin.js");
 const MAPS_DIR = path.join(__dirname, "../prisma/maps");
 const CAMPUS_ID = "gec-bilaspur-campus";
 // Any change to a generated map file is a new version; spaces built from an older
@@ -54,11 +55,15 @@ async function seedGeneratedMaps() {
     }
 }
 
-// Rebuilds a space from map `m`. Notes pinned on its boards survive: they cascade with the
-// old board rows, so they are read first and pinned again on the board of the same kind at the
-// same tile and area in the new placements (a board the new map no longer has loses its notes).
+// Rebuilds a space from map `m`. Notes pinned on its boards survive: they cascade with the old
+// board rows, so they are read first and pinned again on the matching board of the new map
+// (repin.js: the same board, else the nearest of the same kind, falling back floor by floor).
+// The space's boards are locked first, so a note posted during the rebuild waits for it and then
+// fails cleanly (its board is gone) instead of being deleted unseen.
 async function rebuild(spaceId, m) {
     return client.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM "spaceElements" WHERE "spaceId" = ${spaceId}
+                           AND "elementId" = ANY(${BOARD_ELEMENT_IDS}) FOR UPDATE`;
         const notes = await tx.noticePost.findMany({
             where: { spaceId },
             include: { board: { select: { elementId: true, x: true, y: true, area: true } } },
@@ -72,20 +77,18 @@ async function rebuild(spaceId, m) {
                     mapVersion: m.version, mapId: m.map.id },
         });
         if (!notes.length) return 0;
-        const boardKey = (b) => `${b.elementId}|${b.x}|${b.y}|${b.area}`;
         const boards = await tx.spaceElements.findMany({
-            where: { spaceId, elementId: { in: [...new Set(notes.map((n) => n.board.elementId))] } },
+            where: { spaceId, elementId: { in: BOARD_ELEMENT_IDS } },
             select: { id: true, elementId: true, x: true, y: true, area: true },
         });
-        const byKey = new Map(boards.map((b) => [boardKey(b), b.id]));
-        const kept = notes.filter((n) => byKey.has(boardKey(n.board)));
+        const target = repinNotes(notes, boards);
         await tx.noticePost.createMany({
-            data: kept.map(({ board, ...n }) => ({ ...n, boardId: byKey.get(boardKey(board)) })),
+            data: notes.filter((n) => target.has(n.id)).map(({ board, ...n }) => ({ ...n, boardId: target.get(n.id) })),
         });
-        if (kept.length < notes.length) {
-            console.log(`  ${spaceId}: ${notes.length - kept.length} note(s) were on boards the new map no longer has`);
+        if (target.size < notes.length) {
+            console.log(`  ${spaceId}: ${notes.length - target.size} note(s) lost: the new map has no notice boards`);
         }
-        return kept.length;
+        return target.size;
     }, { timeout: 120_000 });
 }
 
