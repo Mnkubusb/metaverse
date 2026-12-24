@@ -32,7 +32,7 @@ export function effectPlan(o: { quality: number; indoors: boolean; night: boolea
   const best = o.quality >= 2;
   return {
     post: true, ao: best, bloom: true, rays: !o.night, clouds: best ? 22 : 12,
-    grass: best ? 150 : 84, petals: true, softShadows: best, walkers, samples: best ? 4 : 2,
+    grass: best ? 150 : 84, petals: true, softShadows: best, walkers, samples: 2,
   };
 }
 

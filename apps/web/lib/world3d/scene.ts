@@ -17,7 +17,7 @@ const EXT = 44;          // woodland continues this many tiles past the map edge
 const GROUND_EXT = 220;  // and bare ground far beyond that, lost in the haze before it ends
 /** A clump of trees: drawn in detail nearby, simply further off, not at all beyond the fog. */
 export interface Grove { x: number; z: number; near: boolean; detailed: THREE.Group; simple: THREE.Group }
-export const GROVE = 16;           // tiles a side of a clump that switches between detailed and simple together
+export const GROVE = 24;           // tiles a side of a clump that switches between detailed and simple together
 const GROWN_HEIGHT = 2.5;  // tiles, before each tree's own size
 
 export interface BuiltWorld {

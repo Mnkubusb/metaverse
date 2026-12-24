@@ -24,7 +24,7 @@ const MIN_DIST = 3.2, MAX_DIST = 30;
 // most pixels drawn per CSS pixel at each quality step (a 2x screen at full 2x costs four times the fill for little gain)
 const QUALITY_DPR = [1, 1.25, 1.5];
 // outdoors the camera can sink to the ground and look up at the sky; in rooms it stays above the furniture
-const MIN_PITCH = -0.4, MIN_ROOM_PITCH = THREE.MathUtils.degToRad(7), MAX_PITCH = THREE.MathUtils.degToRad(72);
+const MIN_PITCH = -0.22, MIN_ROOM_PITCH = THREE.MathUtils.degToRad(7), MAX_PITCH = THREE.MathUtils.degToRad(72);
 
 /**
  * The 3D view of a space's outdoors: real building outlines, textured ground, sun and shadows,
