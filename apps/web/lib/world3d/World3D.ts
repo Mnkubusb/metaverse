@@ -624,11 +624,13 @@ export class World3D {
     const water = this.world?.water, shadows = !!this.sun.shadow.map;
     // (a world's first picture makes its shadows; a reflection drawn before that would lack them)
     const seen = this.mirror.follow(this.plan.mirror && water && shadows ? mirrorFor(water.bodies, this.camera, MIRROR_REACH) : null, seconds);
-    const turn = turns(this.tick++, { shadowReady: shadows && !this.shadowsStale, mirrorReady: !!seen && this.mirror.ready(seen.level) });
+    const stale = this.shadowsStale, ready = !!seen && this.mirror.ready(seen.level);
+    const turn = turns(this.tick++, { shadowReady: shadows && !stale, mirrorReady: ready });
     this.renderer.shadowMap.needsUpdate = turn.shadow;
     this.shadowsStale = false;
     if (!seen) { this.mirror.off(); return; }
     mirrorUniforms.uMirrorShare.value = seen.share;
+    if (stale && !ready) return; // the shadows there are may be the last place's: plain sky for this one picture
     if (turn.mirror) this.mirror.render(this.renderer, this.scene, this.camera, seen.level, [...water!.unseen, ...unmirrored(this.world!.buildings, this.camera.position), this.grass?.mesh, this.world?.petals, this.world?.lampGlow, this.marker]);
   }
 

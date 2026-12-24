@@ -866,6 +866,31 @@ check("mirror: goes by the water itself, not the box round it", () => {
   assert.equal(m.mirrorFor(bent, camAt(3, 3, 30, 3, 0, 20), 24).share, 1); // standing over it
   assert.equal(m.mirrorFor([waterOf([[0, 0], [1, 1]])], camAt(0, 3, 5, 0, 0, 0), 24), null); // no area at all
 });
+check("mirror: how far off the water is counts from the eye to the nearest part in view", () => {
+  const share = (d) => Math.min(1, (24 - d) / 7), near = (a, b, why) => assert.ok(Math.abs(a - b) < 0.02, `${why}: ${a} not ${b}`);
+  const big = [waterOf([[-200, -200], [200, -200], [200, 200], [-200, 200]], 0)];
+  // level view from 6 up: the lower edge of the picture (25 degrees down) meets the water first
+  const y = 6, low = y / Math.tan(25 * Math.PI / 180);
+  const ahead = m.mirrorFor(big, camAt(0, y, 0, 0, y, -10), 24);
+  near(ahead.share, share(Math.hypot(low, y)), "under the eye, but out of the picture");
+  const high = 9, far = m.mirrorFor(big, camAt(0, high, 0, 0, high, -10), 24);
+  near(far.share, share(Math.hypot(high / Math.tan(25 * Math.PI / 180), high)), "nearest part in view"); assert.ok(far.share < 0.5);
+  // looking steeply down from high up, the water right under the eye is in view: only the height counts
+  near(m.mirrorFor(big, camAt(70, 20, 0, 70, 0, -6), 24).share, share(20), "straight below");
+});
+check("a new place's water never shows the last place's shadows", () => {
+  for (const tick of [0, 1]) {
+    const drawn = [], bodies = [waterOf([[-5, -5], [5, -5], [5, 5], [-5, 5]])], sun = new m.THREE.DirectionalLight(); sun.shadow.map = { dispose() {} };
+    const renderer = Object.assign(stub(), { render() { drawn.push(1); } });
+    const w = world({ renderer, sun, camera: camAt(0, 3, 10, 0, 0, 0), tick, shadowsStale: true, plan: m.effectPlan({ quality: 2, indoors: false, night: false }) });
+    w.world.water = { bodies, unseen: [] }; w.world.buildings = [];
+    w.mirror.off(); // (as leaving the last place does)
+    w.reflect(1 / 60); assert.equal(drawn.length, 0, `tick ${tick}`); assert.equal(renderer.shadowMap.needsUpdate, true);
+    w.reflect(1 / 60); assert.equal(drawn.length, 1, `tick ${tick}`);
+    // shadows redone in the same place: the picture there is stays up
+    w.shadowsStale = true; w.reflect(1 / 60); assert.equal(w.mirror.ready(-0.14), true);
+  }
+});
 check("signs read the right way round from both sides", () => {
   const g = m.signBoard(4, 1), p = g.attributes.position, uv = g.attributes.uv, n = g.attributes.normal, ix = g.index, v = (i) => new m.THREE.Vector3().fromBufferAttribute(p, i), facing = new Set();
   for (let t = 0; t < ix.count; t += 3) {
