@@ -1,15 +1,19 @@
 import * as THREE from 'three';
+import { viewOfSelf } from './foliage';
 import type { Body } from './water';
 
 /** What the water's shader needs to find its reflection; `uMirrorAt` is the level it was made for. */
 export const mirrorUniforms = {
-  uMirror: { value: null as THREE.Texture | null }, uMirrorMat: { value: new THREE.Matrix4() }, uMirrorAt: { value: 1e6 },
+  uMirror: { value: null as THREE.Texture | null }, uMirrorMat: { value: new THREE.Matrix4() }, uMirrorAt: { value: 1e6 }, uMirrorShare: { value: 1 },
 };
 
 const frustum = new THREE.Frustum(), box = new THREE.Box3(), m4 = new THREE.Matrix4();
 
-/** Level of the nearest water the camera sees from above, within `reach` tiles; null when there is none. */
-export function mirrorLevel(bodies: readonly Body[], camera: THREE.PerspectiveCamera, reach: number): number | null {
+/** Water further off than this (tiles) just reflects sky: a second picture of the world isn't worth its cost. */
+export const MIRROR_REACH = 24;
+
+/** Level of the nearest water the camera sees from above, and how fully it shows the world (fading out towards `reach`); null when there is none. */
+export function mirrorFor(bodies: readonly Body[], camera: THREE.PerspectiveCamera, reach: number): { level: number; share: number } | null {
   frustum.setFromProjectionMatrix(m4.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
   const eye = new THREE.Vector3().setFromMatrixPosition(camera.matrixWorld);
   let best: number | null = null, near = reach;
@@ -20,8 +24,11 @@ export function mirrorLevel(bodies: readonly Body[], camera: THREE.PerspectiveCa
     const d = box.distanceToPoint(eye);
     if (d < near && frustum.intersectsBox(box)) { near = d; best = b.level; }
   }
-  return best;
+  return best === null ? null : { level: best, share: Math.min(1, (reach - near) / 7) };
 }
+
+/** Buildings a reflection can do without: beyond the width of a river from the eye. */
+export const unmirrored = (buildings: readonly { group: THREE.Object3D; box: THREE.Box3 }[], eye: THREE.Vector3) => buildings.filter((b) => b.box.distanceToPoint(eye) > 42).map((b) => b.group);
 
 /** The camera as the water shows it: below the surface, looking up, seeing nothing under the surface itself. */
 export function reflectedCamera(camera: THREE.PerspectiveCamera, level: number, out: THREE.PerspectiveCamera) {
@@ -47,6 +54,7 @@ export class WaterMirror {
   private target: THREE.WebGLRenderTarget | null = null;
   private camera = new THREE.PerspectiveCamera();
   private size = new THREE.Vector2();
+  private self = new THREE.Vector3();
 
   constructor() { this.camera.matrixAutoUpdate = true; }
 
@@ -58,7 +66,9 @@ export class WaterMirror {
     this.target.setSize(w, h);
     reflectedCamera(camera, level, this.camera);
     const { autoUpdate, needsUpdate } = renderer.shadowMap, off = hide.filter((o): o is THREE.Object3D => !!o?.visible);
+    this.self.copy(viewOfSelf.value);
     try {
+      viewOfSelf.value.set(0, 0, -0.01); // no leaves stand between this camera and the player
       off.forEach((o) => { o.visible = false; });
       renderer.shadowMap.autoUpdate = renderer.shadowMap.needsUpdate = false; // the last frame's will do
       renderer.setRenderTarget(this.target);
@@ -67,6 +77,7 @@ export class WaterMirror {
       mirrorUniforms.uMirrorMat.value.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
       mirrorUniforms.uMirrorAt.value = level;
     } finally {
+      viewOfSelf.value.copy(this.self);
       off.forEach((o) => { o.visible = true; });
       renderer.setRenderTarget(null);
       renderer.shadowMap.autoUpdate = autoUpdate;

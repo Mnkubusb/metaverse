@@ -16,14 +16,21 @@ export function nearestLamps(spots: readonly Pt[], x: number, z: number, n: numb
   return [...out, ...fresh];
 }
 
-/** Real light from the street lamps round the player after dark; lamps further off only glow. */
+/**
+ * Real light from the street lamps round the player after dark; lamps further off only glow. The
+ * lights stay in the scene, dark, by day: their number is built into every shader, and changing
+ * it at dusk would stall the game while they are all made again.
+ */
 export class LampLights {
   readonly group = new THREE.Group();
   private spots: readonly Pt[] = [];
+  private on = false;
   private slots = Array.from({ length: LIGHTS }, (_, i) => {
     const light = new THREE.SpotLight(0xffc98a, 0, 9, 1.12, 0.85, 1.7);
-    light.castShadow = false;
     if (i < SHADOWED) {
+      light.castShadow = true;
+      light.shadow.intensity = 0;
+      light.shadow.autoUpdate = false;
       light.shadow.mapSize.set(512, 512);
       light.shadow.camera.near = 0.15;
       light.shadow.bias = -0.002;
@@ -35,16 +42,22 @@ export class LampLights {
 
   constructor() { this.group.visible = false; }
 
-  /** Lamps of the world (where their heads are), whether they are on, and whether two of them cast shadows. */
+  /** Lamps of the world (where their heads are; none in rooms and on slow machines), whether they are on, and whether two of them cast shadows. */
   set(spots: readonly Pt[], on: boolean, shadows: boolean) {
-    if (spots !== this.spots) for (const s of this.slots) { s.lamp = -1; s.level = 0; s.light.intensity = 0; }
+    if (spots !== this.spots) for (const s of this.slots) { s.lamp = -1; s.level = 0; }
     this.spots = spots;
-    this.group.visible = on && spots.length > 0;
-    this.slots.forEach((s, i) => { s.light.castShadow = shadows && i < SHADOWED; });
+    this.on = on;
+    this.group.visible = spots.length > 0;
+    for (const { light } of this.slots) {
+      if (!on) light.intensity = 0;
+      if (!light.castShadow) continue;
+      light.shadow.autoUpdate = on && shadows;
+      light.shadow.intensity = on && shadows ? 1 : 0;
+    }
   }
 
   update(x: number, z: number, seconds: number) {
-    if (!this.group.visible) return;
+    if (!this.on || !this.group.visible) return;
     const lit = this.slots.map((s) => s.lamp), want = nearestLamps(this.spots, x, z, LIGHTS, lit.filter((i) => i >= 0));
     // those still wanted stay where they are; the rest take the new ones
     const fresh = want.filter((i) => !lit.includes(i));

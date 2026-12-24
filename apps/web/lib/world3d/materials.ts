@@ -142,7 +142,7 @@ export class Materials {
   glass() {
     return this.once('glass', () => {
       this.rooms ??= roomsPicture();
-      return new THREE.MeshStandardMaterial({ color: 0x24384a, roughness: 0.08, metalness: 0.85, envMapIntensity: 1.6, emissive: 0xffffff, emissiveMap: this.rooms, emissiveIntensity: this.night ? GLOW.glass : 0 });
+      return new THREE.MeshStandardMaterial({ color: 0x5c7c96, roughness: 0.08, metalness: 0.85, envMapIntensity: 1.6, emissive: 0xffffff, emissiveMap: this.rooms, emissiveIntensity: this.night ? GLOW.glass : 0 });
     });
   }
 
@@ -169,6 +169,9 @@ export class Materials {
       if (key === 'glass') s.emissiveIntensity = on ? GLOW.glass : 0;
       else if (key === 'lampHead') s.emissiveIntensity = on ? GLOW.lamp : 0.35;
       else if (key.startsWith('sign:')) s.emissiveIntensity = on ? GLOW.sign : 0;
+      else continue;
+      const twin = this.cache.get(`ghost:${m.uuid}`) as THREE.MeshStandardMaterial | undefined;
+      if (twin) twin.emissiveIntensity = s.emissiveIntensity;
     }
   }
 

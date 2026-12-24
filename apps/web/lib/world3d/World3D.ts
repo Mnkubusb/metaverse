@@ -15,14 +15,15 @@ import { installSoftShadows, softness } from './softShadows';
 import { releaseStonework } from './stonework';
 import type { ActorView, PlacedElement, SceneData } from './types';
 import { Walker, planWalkers, walkerAt } from './walkers';
-import { SkyState, sceneLight, skyChanged, skyEnvironment } from './light';
+import { SkyState, Surroundings, sceneLight, skyChanged } from './light';
 import { gradeFor } from './grade';
 import { LampLights } from './lamps';
-import { WaterMirror, mirrorLevel } from './mirror';
+import { MIRROR_REACH, WaterMirror, mirrorFor, mirrorUniforms, unmirrored } from './mirror';
 
 const SUN_DIR = new THREE.Vector3(-0.52, 0.74, 0.43).normalize(); // mid-afternoon, from the south-west
 const MOON_DIR = new THREE.Vector3(0.38, 0.8, 0.46).normalize();
 const ROOM_SUN = new THREE.Vector3(-0.22, 1, 0.42).normalize();      // ceiling light, a little from the front
+const NO_LAMPS: [number, number][] = [];
 const MIN_DIST = 3.2, MAX_DIST = 30;
 // most pixels drawn per CSS pixel at each quality step (a 2x screen at full 2x costs four times the fill for little gain)
 const QUALITY_DPR = [1, 1.25, 1.5];
@@ -96,6 +97,7 @@ export class World3D {
   private lamps = new LampLights();
   private mirror = new WaterMirror();
   private grade = gradeFor(12);
+  private around = new Surroundings();
   private surroundings: { state: SkyState; light: THREE.WebGLRenderTarget } | null = null;
   private phone = false;
   private tick = 0;
@@ -260,7 +262,7 @@ export class World3D {
   /** Turns effects on or off for where we are, the time of day and what this machine can manage. */
   private replan() {
     const plan = effectPlan({ quality: this.quality, indoors: this.indoors, night: this.night, backdrop: this.pitchOverride !== null, hdr: this.hdr });
-    const key = JSON.stringify(plan);
+    const key = JSON.stringify([plan, this.night]);
     if (this.planned?.world === this.world && this.planned.key === key) return; // (asked every couple of minutes)
     if (plan.post !== this.plan.post) this.compiledParts = -1; // the film pipeline's shaders differ from the plain canvas's
     this.planned = { world: this.world, key };
@@ -271,7 +273,7 @@ export class World3D {
     if (this.grass) this.grass.side = plan.grass;
     if (this.world?.petals) this.world.petals.visible = plan.petals;
     this.sizeShadows();
-    this.lamps.set(this.indoors ? [] : this.world?.lamps ?? [], this.night, plan.lampShadows);
+    this.lamps.set((plan.lamps && this.world?.lamps) || NO_LAMPS, this.night, plan.lampShadows);
     if (!plan.mirror) this.mirror.off();
     this.walkers = this.data && plan.walkers ? planWalkers(this.data, plan.walkers) : [];
   }
@@ -287,7 +289,7 @@ export class World3D {
   private lightSurroundings() {
     const state: SkyState = { sun: this.sunDir.clone(), night: this.night, indoors: this.indoors };
     if (!skyChanged(this.surroundings?.state ?? null, state)) return;
-    const light = skyEnvironment(this.renderer, state);
+    const light = this.around.light(this.renderer, state);
     this.scene.environment = light.texture;
     this.surroundings?.light.dispose();
     this.surroundings = { state, light };
@@ -315,7 +317,6 @@ export class World3D {
     if (this.indoors) return;
     const hour = this.campusHour();
     const day = Math.sin(((hour - 6) / 12) * Math.PI); // 1 at noon, 0 at sunrise and sunset
-    if (this.night !== day < 0.04) this.compiledParts = -1; // the lamps' light comes or goes: shaders change
     this.night = day < 0.04;
     this.mats.setNight(this.night);
     this.grade = gradeFor(hour);
@@ -421,6 +422,7 @@ export class World3D {
   }
 
   private unload() {
+    this.mirror.off(); // the next place's water may lie at the same level
     if (this.grass) { this.scene.remove(this.grass.mesh); this.grass.dispose(); this.grass = null; }
     this.data = null;
     this.walkers = [];
@@ -606,12 +608,13 @@ export class World3D {
     this.grass?.update(this.tmp.set(this.focus.x - Math.sin(this.yaw) * 7, 0, this.focus.z - Math.cos(this.yaw) * 7), this.focus);
     this.clouds.mesh.material.uniforms.uTime!.value = now / 1000;
     this.lamps.update(this.focus.x, this.focus.z, seconds);
-    const water = this.world?.water, level = this.plan.mirror && water ? mirrorLevel(water.bodies, this.camera, this.fog.near) : null;
+    const water = this.world?.water, seen = this.plan.mirror && water ? mirrorFor(water.bodies, this.camera, MIRROR_REACH) : null, level = seen?.level ?? null;
+    if (seen) mirrorUniforms.uMirrorShare.value = seen.share;
     const shadowReady = !!this.sun.shadow.map && !this.shadowsStale, turn = turns(this.tick++, { shadowReady, mirrorReady: level !== null && this.mirror.ready(level) });
     this.renderer.shadowMap.needsUpdate = turn.shadow;
     this.shadowsStale = false;
     if (level === null) this.mirror.off();
-    else if (turn.mirror) this.mirror.render(this.renderer, this.scene, this.camera, level, [...water!.unseen, this.grass?.mesh, this.world?.petals, this.world?.lampGlow, this.marker]);
+    else if (turn.mirror) this.mirror.render(this.renderer, this.scene, this.camera, level, [...water!.unseen, ...unmirrored(this.world!.buildings, this.camera.position), this.grass?.mesh, this.world?.petals, this.world?.lampGlow, this.marker]);
     if (!this.plan.post) { this.renderer.render(this.scene, this.camera); return; }
     const front = this.tmp.copy(this.sunDir).transformDirection(this.camera.matrixWorldInverse).z < 0;
     const sun = this.tmp.copy(this.sunDir).multiplyScalar(500).add(this.camera.position).project(this.camera);
@@ -720,6 +723,7 @@ export class World3D {
     this.sun.shadow.map?.dispose();
     this.sun.shadow.map = null;
     this.surroundings?.light.dispose();
+    this.around.dispose();
     this.lamps.dispose();
     this.mirror.dispose();
     // textures shared by every world on the page hold a listener per renderer; free them so this

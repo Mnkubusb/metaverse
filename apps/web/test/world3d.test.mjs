@@ -12,7 +12,7 @@ const root = path.join(here, "..", "..", "..");
 const lib = path.join(here, "..", "lib");
 const outDir = mkdtempSync(path.join(tmpdir(), "world3d-test-"));
 const entry = path.join(outDir, "entry.ts"), out = path.join(outDir, "world3d.mjs");
-const PURE = ["plan", "mask", "flow", "sdf", "branches", "temple", "walkers", "landmarks", "water", "foliage", "stonework", "lanterns", "light", "materials", "clouds", "post", "geometry", "facade", "buildings", "vehicles", "models", "street", "lamps", "grade", "mirror"];
+const PURE = ["plan", "mask", "flow", "sdf", "branches", "temple", "walkers", "landmarks", "water", "foliage", "stonework", "lanterns", "light", "materials", "clouds", "post", "geometry", "facade", "buildings", "vehicles", "models", "street", "lamps", "grade", "mirror", "World3D", "softShadows"];
 let passed = 0, failed = 0;
 function check(name, fn) {
   try { fn(); passed++; console.log(`ok ${name}`); }
@@ -22,7 +22,7 @@ function check(name, fn) {
 const m = {};
 try {
   // (one bundle, so modules that share something share it here too; a module that doesn't build stops the run)
-  writeFileSync(entry, PURE.map((name) => `export * from ${JSON.stringify(path.join(lib, "world3d", name))};\n`).join("") + `export * as THREE from ${JSON.stringify(path.join(root, "apps/web/node_modules/three"))};\n`);
+  writeFileSync(entry, PURE.map((name) => `export * from ${JSON.stringify(path.join(lib, "world3d", name))};\n`).join("") + `export * as THREE from ${JSON.stringify(path.join(root, "apps/web/node_modules/three/build/three.module.js"))};\n`);
   execFileSync(path.join(root, "apps/http/node_modules/.bin/esbuild"),
     [entry, "--bundle", "--format=esm", "--platform=node", `--outfile=${out}`, "--log-level=error"]);
   Object.assign(m, await import(pathToFileURL(out)));
@@ -716,17 +716,26 @@ check("lamps: the nearest ones light up, and a lamp keeps its light until anothe
   assert.deepEqual(m.nearestLamps([], 1, 0, 3, []), []);
   assert.deepEqual(m.nearestLamps(spots, 9, 0, 2, [1, 0]), [1, 0]); // no swapping between lights
 });
-check("lamps: a fixed number of lights (shaders are built for it), none by day or indoors, freed at the end", () => {
+check("lamps: the same lights day and night (a change rebuilds every shader), dark by day, none in rooms", () => {
   const l = new m.LampLights(), sc = new m.THREE.Scene(); sc.add(l.group);
-  const count = () => { let n = 0; sc.traverseVisible((o) => { if (o.isLight) n++; }); return n; };
-  l.set([[0, 0]], true, true); l.update(0, 0, 1);
-  const n = count();
-  assert.ok(n >= 3 && n <= 5);
-  l.set([[0, 0], [5, 5], [9, 9], [12, 12], [15, 15], [20, 20]], true, true); l.update(0, 0, 1);
-  assert.equal(count(), n);
-  l.set([[0, 0]], false, true); assert.equal(count(), 0);
-  l.set([], true, true); assert.equal(count(), 0);
+  const lights = () => { const out = []; sc.traverseVisible((o) => { if (o.isLight) out.push(o); }); return out; }, kind = () => [lights().length, lights().filter((o) => o.castShadow).length];
+  l.set([[0, 0]], true, true); for (let i = 0; i < 20; i++) l.update(0, 0, 0.1);
+  const n = kind();
+  assert.ok(n[0] >= 3 && n[0] <= 5 && n[1] === 2 && lights().some((o) => o.intensity > 1));
+  l.set([[0, 0], [5, 5], [9, 9], [12, 12], [15, 15], [20, 20]], true, false); l.update(0, 0, 1);
+  assert.deepEqual(kind(), n); // no shadows at this quality: still the same shaders
+  assert.ok(lights().every((o) => !o.castShadow || (o.shadow.intensity === 0 && !o.shadow.autoUpdate)));
+  l.set([[0, 0]], false, true); l.update(0, 0, 1);
+  assert.deepEqual(kind(), n);
+  assert.ok(lights().every((o) => o.intensity === 0 && !(o.castShadow && o.shadow.autoUpdate)));
+  l.set([], true, true); assert.equal(kind()[0], 0);
   l.dispose();
+});
+check("lamps: a light that doesn't reach a spot (all of them, by day) costs next to nothing there", () => {
+  m.installSoftShadows(); m.installSoftShadows();
+  const src = m.THREE.ShaderChunk.lights_fragment_begin, spot = src.slice(src.indexOf("NUM_SPOT_LIGHTS"), src.indexOf("NUM_DIR_LIGHTS"));
+  assert.equal(spot.match(/if \( directLight\.visible \) RE_Direct\(/g)?.length, 1);
+  assert.equal(src.match(/if \( directLight\.visible \) RE_Direct\(/g).length, 1); // the sun is left alone
 });
 check("lamps: moving to another lamp fades, never jumps at full brightness", () => {
   const l = new m.LampLights(), spots = [[0, 0], [60, 0]];
@@ -765,11 +774,17 @@ check("mirror: only for water in view, from above it, at the best quality", () =
   assert.equal(m.effectPlan({ ...day, indoors: true }).mirror, false);
   const cam = new m.THREE.PerspectiveCamera(50, 1.6, 0.2, 900); cam.position.set(0, 3, 10); cam.lookAt(0, 0, 0); cam.updateMatrixWorld();
   const bodies = m.waterBodies([{ k: "water", p: box(-5, -5, 5, 5) }], { lanterns: [] }), far = m.waterBodies([{ k: "water", p: box(-5, 400, 5, 410) }], { lanterns: [] });
-  assert.equal(m.mirrorLevel(bodies, cam, 90), bodies[0].level);
-  assert.equal(m.mirrorLevel(far, cam, 90), null);
-  assert.equal(m.mirrorLevel([], cam, 90), null);
+  assert.equal(m.mirrorFor(bodies, cam, 90).level, bodies[0].level);
+  assert.equal(m.mirrorFor(far, cam, 90), null);
+  assert.equal(m.mirrorFor([], cam, 90), null);
+  assert.ok(m.mirrorFor(bodies, cam, 90).share === 1 && m.mirrorFor(bodies, cam, 6.5).share < 0.8 && m.mirrorFor(bodies, cam, 5) === null); // fades in, doesn't pop
+  assert.ok(m.MIRROR_REACH >= 15 && m.MIRROR_REACH <= 26); // further off a second picture of the world can't be told from the sky
   cam.position.y = -5; cam.updateMatrixWorld();
-  assert.equal(m.mirrorLevel(bodies, cam, 90), null);
+  assert.equal(m.mirrorFor(bodies, cam, 90), null);
+});
+check("mirror: leaves out buildings too far off to matter, keeps the bank across the water", () => {
+  const at = (x) => ({ group: {}, box: new m.THREE.Box3(new m.THREE.Vector3(x, 0, 0), new m.THREE.Vector3(x + 5, 3, 5)) }), list = [at(2), at(35), at(80)];
+  assert.deepEqual(m.unmirrored(list, new m.THREE.Vector3(0, 2, 0)), [list[2].group]);
 });
 check("mirror: sees the world upside down from under the water, and leaves the renderer as it found it", () => {
   const cam = new m.THREE.PerspectiveCamera(50, 1.6, 0.2, 900); cam.position.set(2, 3, 10); cam.lookAt(0, 0, 0); cam.updateMatrixWorld();
@@ -803,6 +818,50 @@ check("mirror: a shadow map that is due is still drawn, by the main picture and 
   assert.equal(during, false); assert.equal(r.shadowMap.needsUpdate, true); assert.equal(r.shadowMap.autoUpdate, false);
   assert.equal(mir.ready(-0.2), true); assert.equal(mir.ready(-0.6), false);
   mir.off(); assert.equal(mir.ready(-0.2), false);
+});
+/** World3D without a graphics card: just enough of it to follow its decisions. */
+const world = (over) => Object.assign(Object.create(m.World3D.prototype), {
+  quality: 2, hdr: true, indoors: false, night: false, pitchOverride: null, plan: m.effectPlan({ quality: 0, indoors: true, night: false }), planned: null, data: null, people: new Map(), shownAll: [], ghosted: new Set(),
+  world: { lamps: [[0, 0]], group: new m.THREE.Group(), dispose() {} }, scene: new m.THREE.Scene(), film: { release() {} }, clouds: {}, grass: null, lamps: new m.LampLights(), mirror: new m.WaterMirror(), sun: new m.THREE.DirectionalLight(), renderer: { capabilities: { maxTextureSize: 4096 } }, ...over });
+check("dusk and dawn reach the lamps at every quality, and never change which shaders are needed", () => {
+  for (const quality of [0, 1, 2]) for (const hdr of [true, false]) for (const first of [false, true]) {
+    const w = world({ quality, hdr, night: first }), seen = [];
+    for (const night of [first, !first, first]) {
+      w.night = night; w.replan(); for (let i = 0; i < 20; i++) w.lamps.update(0, 0, 0.1);
+      const on = []; w.lamps.group.traverseVisible((o) => { if (o.isLight) on.push(o); });
+      seen.push([on.length, on.filter((o) => o.castShadow).length].join());
+      assert.equal(on.some((o) => o.intensity > 1), night && quality > 0 && hdr, `quality ${quality} hdr ${hdr} night ${night}`);
+    }
+    assert.equal(new Set(seen).size, 1);
+    if (quality === 0 || !hdr) assert.equal(seen[0], "0,0"); // slow machines are spared them altogether
+  }
+});
+check("leaving a place takes its reflection along", () => {
+  const w = world(); m.mirrorUniforms.uMirrorAt.value = -0.14;
+  w.unload();
+  assert.equal(w.mirror.ready(-0.14), false);
+});
+check("a see-through building glows like the solid one, whenever it was first seen through", () => {
+  const { mats } = slowMats(), glass = mats.glass(), ghost = mats.ghost(glass);
+  mats.setNight(true); assert.ok(ghost.emissiveIntensity > 0 && ghost.emissiveIntensity === glass.emissiveIntensity);
+  mats.setNight(false); assert.equal(ghost.emissiveIntensity, 0);
+});
+check("mirror: leaves aren't thinned out as if the reflection stood where the player's camera is", () => {
+  let during; const r = Object.assign(stub(), { render() { during = m.viewOfSelf.value.length(); } }), cam = new m.THREE.PerspectiveCamera(); cam.position.y = 3; cam.updateMatrixWorld();
+  m.viewOfSelf.value.set(1, -2, -8); const before = m.viewOfSelf.value.clone();
+  new m.WaterMirror().render(r, new m.THREE.Scene(), cam, -0.2, []);
+  assert.ok(during > 0 && during < 0.1); assert.ok(m.viewOfSelf.value.equals(before));
+});
+check("sky light: everything in the surroundings is near enough to be captured, and is made once", () => {
+  const { THREE } = m, s = new m.Surroundings(), sun = new THREE.Vector3(0.3, 0.8, 0.2).normalize(), made = new Map();
+  for (const state of [{ sun, night: false, indoors: false }, { sun, night: true, indoors: false }, { sun, night: false, indoors: true }]) for (const again of [0, 1]) {
+    const sc = s.sceneFor(state), key = JSON.stringify(state); let n = 0;
+    sc.updateMatrixWorld(true);
+    sc.traverse((o) => { if (!o.isMesh) return; n++; const b = new THREE.Box3().setFromObject(o), far = Math.max(b.min.length(), b.max.length()); assert.ok(far < m.SURROUNDINGS_FAR, `${o.geometry.type} at ${far}`); });
+    assert.ok(n >= 2);
+    if (again) assert.equal(sc, made.get(key)); else made.set(key, sc);
+  }
+  s.dispose(); s.dispose();
 });
 check("sky light: redone when the sun has moved or night falls, not every time it is asked", () => {
   const V = m.THREE.Vector3, a = { sun: new V(0, 1, 0), night: false, indoors: false };

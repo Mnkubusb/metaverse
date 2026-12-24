@@ -17,6 +17,8 @@ export interface EffectPlan {
   walkers: number;
   /** water reflects the world, drawn a second time, not just the sky */
   mirror: boolean;
+  /** street lamps round the player give real light after dark */
+  lamps: boolean;
   /** the two nearest street lamps cast shadows after dark */
   lampShadows: boolean;
   /** pixels along one side of the sun's shadow map */
@@ -25,7 +27,7 @@ export interface EffectPlan {
   samples: number;
 }
 
-const PLAIN: EffectPlan = { post: false, ao: false, bloom: false, rays: false, clouds: 0, grass: 0, petals: false, softShadows: false, walkers: 0, mirror: false, lampShadows: false, shadowMap: 2048, samples: 0 };
+const PLAIN: EffectPlan = { post: false, ao: false, bloom: false, rays: false, clouds: 0, grass: 0, petals: false, softShadows: false, walkers: 0, mirror: false, lamps: false, lampShadows: false, shadowMap: 2048, samples: 0 };
 
 /**
  * `quality` is World3D's step (2 best, 0 lowest). Rooms always use the plain renderer: a shared
@@ -38,7 +40,7 @@ export function effectPlan(o: { quality: number; indoors: boolean; night: boolea
   const best = o.quality >= 2;
   return {
     post: true, ao: best, bloom: true, rays: !o.night, clouds: best ? 22 : 12,
-    grass: best ? 150 : 84, petals: true, softShadows: best, walkers, mirror: best, lampShadows: best && o.night, shadowMap: 2048, samples: 2,
+    grass: best ? 150 : 84, petals: true, softShadows: best, walkers, mirror: best, lamps: true, lampShadows: best && o.night, shadowMap: 2048, samples: 2,
   };
 }
 

@@ -150,7 +150,7 @@ function surfaceMaterial(body: Body) {
       void main() { vBank = aBank; vec4 w = modelMatrix * vec4(position, 1.0); vAt = w.xyz; vec4 mvPosition = viewMatrix * w; gl_Position = projectionMatrix * mvPosition;
         #include <fog_vertex>
       }`,
-    fragmentShader: `varying vec3 vAt; varying float vBank; uniform vec2 uFlow; uniform float uTime, uMurk, uDay; uniform vec3 uSun, uSunColour, uSky, uHorizon; uniform sampler2D uMirror; uniform mat4 uMirrorMat; uniform float uMirrorAt; ${RIPPLES}
+    fragmentShader: `varying vec3 vAt; varying float vBank; uniform vec2 uFlow; uniform float uTime, uMurk, uDay; uniform vec3 uSun, uSunColour, uSky, uHorizon; uniform sampler2D uMirror; uniform mat4 uMirrorMat; uniform float uMirrorAt, uMirrorShare; ${RIPPLES}
       #include <fog_pars_fragment>
       void main() {
         vec3 eye = cameraPosition - vAt; float far = length(eye); eye /= far;
@@ -164,7 +164,7 @@ function surfaceMaterial(body: Body) {
           vec2 uv = at.xy / at.w * 0.5 + 0.5, shake = s * vec2(0.35, 0.9) * mix(1.0, 1.6, smoothstep(4.0, 34.0, far));
           vec3 seen = vec3(0.0);
           for (int i = 0; i < 3; i++) seen += min(texture2D(uMirror, clamp(uv + shake * (0.6 + 0.4 * float(i)) + vec2(0.0, 0.004 * float(i - 1)), 0.002, 0.998)).rgb, vec3(6.0));
-          sky = mix(sky * min(1.0, uDay + 0.35), seen / 3.0, 0.78);
+          sky = mix(sky * mix(1.0, min(1.0, uDay + 0.35), uMirrorShare), seen / 3.0, 0.78 * uMirrorShare);
         }
         vec3 glint = uSunColour * (pow(max(dot(r, uSun), 0.0), 420.0) * 9.0 + pow(max(dot(r, uSun), 0.0), 60.0) * 0.22);
         vec3 body = vec3(0.022, 0.070, 0.078) * (0.15 + 0.85 * uDay);

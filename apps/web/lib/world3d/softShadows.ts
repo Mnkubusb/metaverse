@@ -8,6 +8,7 @@ import * as THREE from 'three';
  */
 export function installSoftShadows() {
   const chunk = THREE.ShaderChunk as unknown as Record<string, string>;
+  skipUnseenSpots(chunk);
   const src = chunk.shadowmap_pars_fragment!;
   if (src.includes('softEdge')) return;
   const start = src.indexOf('#elif defined( SHADOWMAP_TYPE_PCF_SOFT )'), end = src.indexOf('#elif defined( SHADOWMAP_TYPE_VSM )');
@@ -36,6 +37,13 @@ export function installSoftShadows() {
 ${standard}
 		}
 		${src.slice(end)}`;
+}
+
+/** Spot lights (street lamps) are only worked out where they reach: by day, when they are off, nowhere. */
+function skipUnseenSpots(chunk: Record<string, string>) {
+  const src = chunk.lights_fragment_begin!, from = src.indexOf('NUM_SPOT_LIGHTS'), to = src.indexOf('NUM_DIR_LIGHTS');
+  if (from < 0 || to < from) return; // another three.js version: it just costs a little more
+  chunk.lights_fragment_begin = src.slice(0, from) + src.slice(from, to).replace(/(\n\s*)RE_Direct\( directLight/, '$1if ( directLight.visible ) RE_Direct( directLight') + src.slice(to);
 }
 
 /** The shadow.radius that gives `spread` tiles of softness per tile between caster and ground. */
