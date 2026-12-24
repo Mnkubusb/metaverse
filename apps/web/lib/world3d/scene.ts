@@ -1,15 +1,24 @@
 import * as THREE from 'three';
-import { BuiltBuilding, buildBuilding, signTexture } from './buildings';
+import { BuiltBuilding, STOREY, buildBuilding, signTexture } from './buildings';
 import { FlatBuilder, MeshBuilder, Pt, hash2, noise2 } from './geometry';
 import { Materials } from './materials';
 import type { SceneData, SceneProp } from './types';
 import { hasModel, placeModels, type ModelProp } from './models';
 import { makeBike } from './vehicles';
+import { BLOSSOMS, Shedding, fallingPetals, blossomTexture, ivyGeometry, leafTexture, leafyMaterial, releaseFoliageTextures, treeModel, windTime } from './foliage';
+import { buildFlag, buildLanterns } from './lanterns';
+import { landmarksFor } from './landmarks';
+import { GroundMask, groundMask } from './mask';
+import { buildBellArch, buildMarigolds, buildStatue, buildTemple } from './stonework';
+import { buildWater, groundOpening, levelAt, waterBodies, withOpening } from './water';
+import { spansOver } from './flow';
 
-const windTime = { value: 0 };
 const EXT = 44;          // woodland continues this many tiles past the map edge
 const GROUND_EXT = 220;  // and bare ground far beyond that, lost in the haze before it ends
-const CHUNK = 32;        // trees are instanced per chunk so off-screen ones are culled
+/** A clump of trees: drawn in detail nearby, simply further off, not at all beyond the fog. */
+export interface Grove { x: number; z: number; near: boolean; detailed: THREE.Group; simple: THREE.Group }
+export const GROVE = 16;           // tiles a side of a clump that switches between detailed and simple together
+const GROWN_HEIGHT = 2.5;  // tiles, before each tree's own size
 
 export interface BuiltWorld {
   group: THREE.Group;
@@ -18,32 +27,44 @@ export interface BuiltWorld {
   blockers?: THREE.Object3D[];
   /** pools of lamplight on the ground, shown after dark */
   lampGlow?: THREE.Object3D;
-  /** many small meshes (tree chunks): hidden when wholly beyond the fog, where they'd only cost triangles */
-  farCull?: THREE.InstancedMesh[];
+  /** the trees, by clump: hidden when wholly beyond the fog, where they'd only cost triangles */
+  groves?: Grove[];
+  /** what covers the ground, for the grass */
+  mask?: GroundMask;
+  /** petals in the air, shown when there is quality to spare */
+  petals?: THREE.Object3D | null;
+  /** switches the lanterns between day and night */
+  night?(on: boolean): void;
   update(time: number): void;
   dispose(): void;
 }
 
-interface Tree { x: number; z: number; s: number; rot: number; species: 0 | 1; tint: number }
+interface Tree { x: number; z: number; s: number; rot: number; species: 0 | 1; tint: number; /** stands on its own: grown with real branches */ solo?: boolean; /** index in BLOSSOMS */ flower?: number }
 
 export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
   const group = new THREE.Group();
   const disposables: { dispose(): void }[] = [];
   const W = scene.width, H = scene.height;
+  const sites = landmarksFor(scene), bodies = waterBodies(scene.features, sites);
 
   // ---------------------------------------------------------------- flat ground layers
   const layer = (y: number, uv: number) => new FlatBuilder(y, uv);
   const lawn = layer(0.012, 2.2), paving = layer(0.02, 1.6), parking = layer(0.018, 2.5);
   const sidewalk = layer(0.024, 2.2), asphalt = layer(0.032, 2.6), marks = layer(0.04, 1);
   const court = layer(0.022, 1), courtLines = layer(0.03, 1), field = layer(0.012, 2), sand = layer(0.008, 3);
-  const dirt = layer(0.014, 2.4), water = layer(0.02, 6), shore = layer(0.012, 3), ballast = layer(0.03, 1.2);
+  const dirt = layer(0.014, 2.4), shore = layer(0.012, 3), ballast = layer(0.03, 1.2);
   const sleepers = layer(0.045, 1), deck = layer(0.11, 1), platformEdge = layer(0.262, 1);
-  const raised = new MeshBuilder(), steel = new MeshBuilder(), fenceWood = new MeshBuilder();
+  const bridges = new MeshBuilder(), raised = new MeshBuilder(), steel = new MeshBuilder(), fenceWood = new MeshBuilder();
 
   const forest = new Float32Array(W * H); // how wooded each tile is, for the ground colour
   const trees: Tree[] = [];
-  const addTree = (x: number, z: number, species: 0 | 1, seed: number, scale = 1) => {
-    trees.push({ x, z, species, s: scale * (0.8 + hash2(seed, 1) * 0.5), rot: hash2(seed, 2) * Math.PI * 2, tint: hash2(seed, 3) });
+  const addTree = (x: number, z: number, species: 0 | 1, seed: number, scale = 1, solo = false) => {
+    const t: Tree = { x, z, species, s: scale * (0.8 + hash2(seed, 1) * 0.5), rot: hash2(seed, 2) * Math.PI * 2, tint: hash2(seed, 3) };
+    if (solo) {
+      t.solo = true;
+      if (hash2(seed, 8) < 0.16) t.flower = Math.floor(hash2(seed, 9) * BLOSSOMS.length);
+    }
+    trees.push(t);
   };
 
   for (const f of scene.features) {
@@ -61,8 +82,7 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
         break;
       }
       case 'water': {
-        shore.ribbon(p, 0.9, false);
-        water.polygon(p);
+        shore.ribbon(p, 0.9, false); // (the water itself: water.ts)
         break;
       }
       case 'road': {
@@ -70,6 +90,7 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
         sidewalk.ribbon(p, w + 2);
         asphalt.ribbon(p, w);
         if (w >= 3) dashes(marks, p, 0.5, 0.5, 0.07);
+        for (const b of bodies) for (const span of spansOver(p, b.ring)) bridge(bridges, span, w / 2 + 1, b.level - b.depth);
         break;
       }
       case 'trail': (f.sub === 'paved' ? paving : dirt).ribbon(p, f.w ?? 1); break;
@@ -102,14 +123,33 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
     }
   }
 
+  const addFlag = (...o: Parameters<typeof buildFlag>) => { const f = buildFlag(...o); group.add(f.group); disposables.push(f); };
+  const ivyMat = leafyMaterial(leafTexture(), { color: 0x4f7a2c, alphaTest: 0.4 }, 0.2);
+  disposables.push(ivyMat);
+
   // ---------------------------------------------------------------- buildings
   const buildings: BuiltBuilding[] = [];
   const doorByName = new Map(scene.doors.map((d) => [d.n, d]));
   for (const f of scene.features) {
     if (f.k !== 'building') continue;
     const door = f.n ? doorByName.get(f.n) : undefined;
-    const b = buildBuilding(f, mats, door);
+    const temple = sites.temple && door && f.n === sites.temple.name ? buildTemple(sites.temple, door, mats, disposables) : null;
+    const b = temple ?? buildBuilding(f, mats, door);
     if (!b) continue;
+    if (temple) {
+      // saffron pennants on the spires
+      for (const [i, at] of temple.peaks.entries()) addFlag(at, i === 1 ? 1.1 : 0.6, i === 1 ? 0.6 : 0.32, { colour: 0xff7a14 }, 0, i === 1 ? 1.5 : 0.8);
+    } else {
+      const high = 0.16 + Math.max(1, f.floors ?? 1) * STOREY;
+      const ivy = ivyGeometry(f.p, high, Math.round(f.p[0]![0] * 31 + f.p[0]![1] * 17), door ? { x: door.x + 1, z: door.y + 1.5 } : undefined);
+      if (ivy) {
+        const mesh = new THREE.Mesh(ivy, ivyMat);
+        mesh.castShadow = mesh.receiveShadow = true;
+        b.group.add(mesh);
+      }
+      // the tricolour over the main building's entrance
+      if (f.n === 'Main Building' && door) addFlag(new THREE.Vector3(door.x + 1, high + 0.13, door.y + 0.6), 1.5, 1, { map: flagTexture() }, 1, 3);
+    }
     buildings.push(b);
     group.add(b.group);
   }
@@ -129,7 +169,7 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
     const k = pr.k;
     const seed = pr.x * 733 + pr.y * 131;
     if (k === 'tree-a' || k === 'tree-b') {
-      addTree(pr.x + 0.5, pr.y + 1.5, k === 'tree-a' ? 0 : 1, seed);
+      addTree(pr.x + 0.5, pr.y + 1.5, k === 'tree-a' ? 0 : 1, seed, 1, true);
       mark(forest, W, H, pr.x, pr.y + 1, 0.45);
     } else if (k.startsWith('forest-')) {
       // canopy blocks: 3x3 tiles, or 6x6 in deep forest; four trees per 3x3 of ground
@@ -157,7 +197,7 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
         metal.box(lx - 0.025, 0.22, z - 0.26, lx + 0.025, 0.25, z + 0.16);
       }
     } else if (hasModel(k)) {
-      modelProps.push({ key: k, x: pr.x, y: pr.y, w: pr.w, h: pr.h, seed: Math.abs(seed) });
+      modelProps.push({ key: k, x: pr.x, y: pr.y, w: pr.w, h: pr.h, seed: Math.abs(seed), level: levelAt(bodies, pr.x + pr.w / 2, pr.y + pr.h / 2) });
     } else if (k === 'bike' || k.startsWith('scooter')) {
       const colour = k === 'scooter-red' ? 0xb73a34 : k === 'scooter-blue' ? 0x2f5fa8 : [0x1d1f22, 0x7b1e1e, 0x23405e][Math.floor(hash2(seed, 5) * 3)]!;
       group.add(makeBike(mats, colour, pr.x + 0.5, pr.y + 0.5, (hash2(seed, 6) - 0.5) * 0.3));
@@ -174,13 +214,20 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
       gate.box(pr.x + 0.25, 0, pr.y + 1.25, pr.x + 0.75, 1.5, pr.y + 1.75, 2);
     } else if (k === 'flag') {
       const x = pr.x + 0.5, z = pr.y + 1.5;
-      metal.box(x - 0.025, 0, z - 0.025, x + 0.025, 3.0, z + 0.025);
-      boards.push({ text: '', x: x + 0.38, z, w: 0.7, h: 0.46, y: 2.7, bg: 'flag' });
+      addFlag(new THREE.Vector3(x, 0, z), 0.95, 0.63, { map: flagTexture() }, 1, 3.2);
     } else if (k === 'canopy' || k === 'canopy-red') {
       // a platform shelter: sheet roof on posts, see-through from above so people under it stay visible
       const roofs = k === 'canopy' ? canopyBlue : canopyRed;
       roofs.box(pr.x - 0.05, 1.62, pr.y - 0.05, pr.x + pr.w + 0.05, 1.68, pr.y + pr.h + 0.05);
       for (const px of [pr.x + 0.15, pr.x + pr.w - 0.15]) metal.box(px - 0.04, 0, pr.y + pr.h / 2 - 0.04, px + 0.04, 1.62, pr.y + pr.h / 2 + 0.04);
+    } else if (k === 'statue') {
+      group.add(buildStatue(pr.x + pr.w / 2, pr.y + pr.h - 0.5, disposables));
+    } else if (k === 'marigold') {
+      group.add(buildMarigolds(pr.x + pr.w / 2, pr.y + pr.h - 0.5, seed, mats));
+    } else if (k === 'bell-arch') {
+      group.add(buildBellArch(pr.x + pr.w / 2, pr.y + pr.h - 0.5, pr.w, mats));
+    } else if (k.startsWith('shikhara') && sites.temple && pr.x + pr.w > sites.temple.x0 && pr.x < sites.temple.x1 && Math.abs(pr.y + pr.h - sites.temple.z0) < 6) {
+      // the painted spire: the temple has its own now
     } else if (k === 'door') {
       // drawn by the building's entrance
     } else if (pr.t || k === 'sign-hostels' || k === 'sign-welcome' || k === 'notice-board' || k === 'board') {
@@ -234,7 +281,17 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
     colours[i * 3] = r; colours[i * 3 + 1] = g; colours[i * 3 + 2] = b;
   }
   ground.setAttribute('color', new THREE.BufferAttribute(colours, 3));
-  const groundMesh = new THREE.Mesh(ground, mats.surface('grass', { vertexColors: true, roughness: 1, normalScale: 0.8 }));
+  const opening = groundOpening(bodies, W, H);
+  if (opening) disposables.push(opening);
+  /** ground that stops at the water's edge */
+  const land = (m: THREE.MeshStandardMaterial) => {
+    if (!opening) return m;
+    const cut = withOpening(m, opening, W, H);
+    disposables.push(cut);
+    return cut;
+  };
+  const groundMat = land(mats.surface('grass', { vertexColors: true, roughness: 1, normalScale: 0.8 }));
+  const groundMesh = new THREE.Mesh(ground, groundMat);
   groundMesh.receiveShadow = true;
   group.add(groundMesh);
   disposables.push(ground);
@@ -248,11 +305,11 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
     disposables.push(geo);
     return mesh;
   };
-  addFlat(sand, mats.surface('plaster2', { tint: 0xdcc690, roughness: 1, polygonOffset: 1 }));
-  addFlat(lawn, mats.surface('lawn', { tint: 0xd4ecb8, roughness: 1, polygonOffset: 1 }));
-  addFlat(field, mats.surface('lawn', { tint: 0xd8dc7a, roughness: 1, polygonOffset: 1 }));
-  addFlat(dirt, mats.surface('dirt', { tint: 0xd9b68a, roughness: 1, polygonOffset: 1.5 }));
-  addFlat(shore, mats.surface('plaster2', { tint: 0xcdb98a, roughness: 1, polygonOffset: 1.5 }));
+  addFlat(sand, land(mats.surface('plaster2', { tint: 0xdcc690, roughness: 1, polygonOffset: 1 })));
+  addFlat(lawn, land(mats.surface('lawn', { tint: 0xd4ecb8, roughness: 1, polygonOffset: 1 })));
+  addFlat(field, land(mats.surface('lawn', { tint: 0xd8dc7a, roughness: 1, polygonOffset: 1 })));
+  addFlat(dirt, land(mats.surface('dirt', { tint: 0xd9b68a, roughness: 1, polygonOffset: 1.5 })));
+  addFlat(shore, land(mats.surface('plaster2', { tint: 0xcdb98a, roughness: 1, polygonOffset: 1.5 })));
   addFlat(parking, mats.surface('asphalt', { bright: 1.9, roughness: 0.95, polygonOffset: 2 }));
   addFlat(paving, mats.surface('paving', { tint: 0xe8ddd0, roughness: 0.9, polygonOffset: 2.5 }));
   addFlat(court, mats.plain(0x3d7f62, { roughness: 0.85, polygonOffset: 2.5 }));
@@ -265,14 +322,7 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
   addFlat(deck, mats.plain(0x4c70a8, { roughness: 0.7 }));
   addFlat(platformEdge, mats.plain(0xe8c440, { roughness: 0.7, polygonOffset: 1 }));
 
-  const waterMat = new THREE.MeshStandardMaterial({
-    color: 0x2f6f86, roughness: 0.12, metalness: 0.35, normalMap: mats.texture('plaster2-n', false),
-    transparent: true, opacity: 0.93, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4,
-  });
-  waterMat.normalScale.set(0.55, 0.55);
-  waterMat.envMapIntensity = 1.4;
-  addFlat(water, waterMat);
-  disposables.push(waterMat);
+  buildWater(bodies, sites, mats, disposables).forEach((o) => group.add(o));
 
   const blockers: THREE.Object3D[] = [];
   const addSolid = (b: MeshBuilder, m: THREE.Material, cast = true) => {
@@ -285,6 +335,7 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
     disposables.push(geo);
   };
   addSolid(raised, mats.surface('concrete', { tint: 0xd4d0c4, roughness: 0.9 }));
+  addSolid(bridges, mats.surface('concrete', { tint: 0xcac6ba, roughness: 0.92 }));
   addSolid(steel, mats.plain(0xb9bec4, { roughness: 0.35, metalness: 0.9 }), false);
   addSolid(fenceWood, mats.surface('wood', { tint: 0xc9a27a, roughness: 0.9 }));
   addSolid(metal, mats.plain(0x2b3a34, { roughness: 0.5, metalness: 0.6 }));
@@ -306,7 +357,7 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
 
   // painted boards and the flag
   for (const bd of boards) {
-    const tex = bd.bg === 'flag' ? flagTexture() : signTexture(bd.text, bd.w / bd.h, bd.bg);
+    const tex = signTexture(bd.text, bd.w / bd.h, bd.bg);
     const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.65, side: THREE.DoubleSide });
     const mesh = new THREE.Mesh(new THREE.PlaneGeometry(bd.w, bd.h), mat);
     mesh.position.set(bd.x, bd.y, bd.z);
@@ -331,13 +382,19 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
     const s = new THREE.Sprite(m);
     s.center.set(0.5, 0);
     s.scale.set(pr.w, pr.h, 1);
-    s.position.set(pr.x + pr.w / 2, 0, pr.y + pr.h - 0.3);
+    s.position.set(pr.x + pr.w / 2, levelAt(bodies, pr.x + pr.w / 2, pr.y + pr.h / 2), pr.y + pr.h - 0.3);
     group.add(s);
   }
 
   // ---------------------------------------------------------------- trees
-  const treeMeshes = plantTrees(trees, mats, disposables);
-  treeMeshes.forEach((m) => group.add(m));
+  const woods = plantTrees(trees, mats, disposables);
+  group.add(woods.root);
+  const shedding: Shedding[] = trees.filter((t) => t.flower !== undefined).map((t) => ({ x: t.x, z: t.z, height: GROWN_HEIGHT * t.s, colour: BLOSSOMS[t.flower!]! }));
+  const petals = fallingPetals(shedding, 14);
+  if (petals) { group.add(petals); disposables.push(petals.geometry, petals.material as THREE.Material); }
+
+  const lanterns = buildLanterns(sites.lanterns);
+  if (lanterns) { group.add(lanterns.group); disposables.push(lanterns); }
 
   // pools of light under the street lamps, switched on at night
   let lampGlow: THREE.Mesh | undefined;
@@ -379,13 +436,13 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
     buildings,
     blockers,
     lampGlow,
-    farCull: treeMeshes,
+    groves: woods.groves,
+    mask: groundMask(scene),
+    petals,
+    night(on: boolean) { lanterns?.night(on); },
     update(time: number) {
       const dt = Math.min(0.1, (time - lastT) / 1000);
       lastT = time;
-      const n = waterMat.normalMap!;
-      n.offset.x += dt * 0.012;
-      n.offset.y += dt * 0.02;
       windTime.value = time / 1000;
       models.update(dt);
     },
@@ -395,6 +452,7 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
       group.traverse((o) => {
         const mesh = o as THREE.Mesh;
         if (mesh.isMesh) mesh.geometry.dispose();
+        if ((o as THREE.InstancedMesh).isInstancedMesh) (o as THREE.InstancedMesh).dispose(); // its per-instance buffers
       });
     },
   };
@@ -428,6 +486,29 @@ function dashes(b: FlatBuilder, p: Pt[], len: number, gap: number, width: number
   }
 }
 
+/** What holds a road up over water: a slab, railings at its edges, and piers standing on the bed. */
+function bridge(b: MeshBuilder, p: Pt[], half: number, bed: number) {
+  for (let i = 0; i + 1 < p.length; i++) {
+    const a = p[i]!, c = p[i + 1]!, l = Math.hypot(c[0] - a[0], c[1] - a[1]);
+    if (l < 0.5) continue;
+    const ux = (c[0] - a[0]) / l, uz = (c[1] - a[1]) / l;
+    // (a hair below the road's own surface, which lies on top of it)
+    beam(b, a, c, -0.24, 0.25, half);
+    // the underside
+    const at = (d: number, s: number, y: number) => new THREE.Vector3(a[0] + ux * d - uz * s, y, a[1] + uz * d + ux * s);
+    b.quad(at(0, -half, -0.24), at(l, -half, -0.24), at(l, half, -0.24), at(0, half, -0.24), [0, 0, l / 2, half]);
+    for (const s of [-1, 1]) {
+      const off = s * (half - 0.05), e = (d: number): Pt => [a[0] + ux * d - uz * off, a[1] + uz * d + ux * off];
+      beam(b, e(0), e(l), 0.34, 0.06, 0.05);
+      for (let d = 0.1; d < l; d += 0.8) { const q = e(d); b.box(q[0] - 0.04, 0, q[1] - 0.04, q[0] + 0.04, 0.34, q[1] + 0.04, 1); }
+    }
+    for (let d = 2.5; d < l - 1; d += 4.5) for (const s of [-0.65, 0.65]) {
+      const x = a[0] + ux * d - uz * half * s, z = a[1] + uz * d + ux * half * s;
+      b.box(x - 0.22, bed, z - 0.22, x + 0.22, -0.2, z + 0.22, 1.5);
+    }
+  }
+}
+
 /** A box-section beam from a to b at height y. */
 function beam(b: MeshBuilder, a: Pt, c: Pt, y: number, h: number, half: number) {
   const l = Math.hypot(c[0] - a[0], c[1] - a[1]);
@@ -452,7 +533,7 @@ function rail(b: MeshBuilder, p: Pt[], off: number) {
 /** Frees the GPU copies of textures every outdoor scene shares (they upload again when next drawn). */
 export function releaseSceneTextures() {
   flagTex?.dispose();
-  leafTex?.dispose();
+  releaseFoliageTextures();
 }
 
 let flagTex: THREE.CanvasTexture | null = null;
@@ -474,44 +555,11 @@ function flagTexture() {
 
 // ------------------------------------------------------------------ trees
 
-/** Leaf clusters on a transparent sheet; the bottom-left corner is solid, for the canopy's core. */
-let leafTex: THREE.CanvasTexture | null = null;
-function leafTexture() {
-  if (leafTex) return leafTex;
-  const size = 256;
-  const c = document.createElement('canvas');
-  c.width = c.height = size;
-  const g = c.getContext('2d')!;
-  let seed = 7;
-  const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
-  for (let i = 0; i < 420; i++) {
-    // leaves crowd the middle of the card and thin out towards its edge
-    const a = rnd() * Math.PI * 2, r = Math.pow(rnd(), 0.62) * size * 0.46;
-    const x = size / 2 + Math.cos(a) * r, y = size / 2 + Math.sin(a) * r;
-    const len = 6 + rnd() * 6, wid = len * (0.4 + rnd() * 0.2);
-    const l = 165 + Math.floor(rnd() * 90);
-    g.save();
-    g.translate(x, y);
-    g.rotate(rnd() * Math.PI * 2);
-    g.fillStyle = `rgb(${l - 12},${l},${l - 22})`;
-    g.beginPath();
-    g.ellipse(0, 0, len, wid, 0, 0, Math.PI * 2);
-    g.fill();
-    g.restore();
-  }
-  g.fillStyle = 'rgb(120,128,112)';
-  g.fillRect(0, size - 18, 18, 18);
-  leafTex = new THREE.CanvasTexture(c);
-  leafTex.colorSpace = THREE.SRGBColorSpace;
-  leafTex.anisotropy = 4;
-  return leafTex;
-}
-
 /**
  * A canopy: a dark core for each bough, wrapped in cards of leaves. Every vertex's normal points
  * away from the middle of the tree, so the crown is lit as one soft volume rather than as flat cards.
  */
-function canopyGeometry(blobs: { x: number; y: number; z: number; rx: number; ry: number }[], seed: number, cardsPerBlob: number) {
+function canopyGeometry(blobs: { x: number; y: number; z: number; rx: number; ry: number }[], seed: number, cardsPerBlob: number, light = false) {
   const pos: number[] = [], nor: number[] = [], uv: number[] = [], col: number[] = [];
   let s = seed * 9973 + 1;
   const rnd = () => { s = (s * 16807) % 2147483647; return s / 2147483647; };
@@ -528,7 +576,7 @@ function canopyGeometry(blobs: { x: number; y: number; z: number; rx: number; ry
   };
   const up = new THREE.Vector3(0, 1, 0);
   for (const bl of blobs) {
-    const core = new THREE.IcosahedronGeometry(1, 1);
+    const core = new THREE.IcosahedronGeometry(light ? 1.12 : 1, light ? 0 : 1);
     const cp = core.attributes.position!;
     for (let v = 0; v < cp.count; v++) {
       push(new THREE.Vector3(bl.x + cp.getX(v) * bl.rx * 0.7, bl.y + cp.getY(v) * bl.ry * 0.7, bl.z + cp.getZ(v) * bl.rx * 0.7), 0.03, 0.03, 0.5);
@@ -541,7 +589,7 @@ function canopyGeometry(blobs: { x: number; y: number; z: number; rx: number; ry
       const facing = dir.clone().add(new THREE.Vector3(rnd() - 0.5, rnd() * 0.9, rnd() - 0.5)).normalize();
       const t1 = new THREE.Vector3().crossVectors(facing, Math.abs(facing.y) > 0.9 ? new THREE.Vector3(1, 0, 0) : up).normalize();
       const t2 = new THREE.Vector3().crossVectors(facing, t1);
-      const half = (0.34 + rnd() * 0.2) * Math.max(0.6, Math.min(bl.rx, bl.ry) / 0.5);
+      const half = (light ? 1.4 : 1) * (0.34 + rnd() * 0.2) * Math.max(0.6, Math.min(bl.rx, bl.ry) / 0.5);
       const roll = rnd() * Math.PI * 2;
       const a = t1.clone().multiplyScalar(Math.cos(roll) * half).addScaledVector(t2, Math.sin(roll) * half);
       const b = t1.clone().multiplyScalar(-Math.sin(roll) * half).addScaledVector(t2, Math.cos(roll) * half);
@@ -559,52 +607,83 @@ function canopyGeometry(blobs: { x: number; y: number; z: number; rx: number; ry
   return g;
 }
 
+const SHADE_TREE = [{ x: 0, y: 1.55, z: 0, rx: 0.78, ry: 0.6 }, { x: 0.42, y: 1.35, z: 0.2, rx: 0.52, ry: 0.42 }, { x: -0.4, y: 1.4, z: -0.18, rx: 0.56, ry: 0.44 }, { x: 0.05, y: 1.95, z: -0.1, rx: 0.5, ry: 0.38 }];
+const TALL_TREE = [{ x: 0, y: 1.5, z: 0, rx: 0.4, ry: 0.85 }, { x: 0.05, y: 2.25, z: 0.03, rx: 0.3, ry: 0.6 }];
+
 function plantTrees(trees: Tree[], mats: Materials, disposables: { dispose(): void }[]) {
   const trunkGeo = [new THREE.CylinderGeometry(0.055, 0.1, 1.1, 6, 1), new THREE.CylinderGeometry(0.045, 0.085, 1.0, 6, 1)];
   trunkGeo[0]!.translate(0, 0.55, 0);
   trunkGeo[1]!.translate(0, 0.5, 0);
   const canopyGeo = [
     // spreading shade tree (neem, mango, peepal)
-    canopyGeometry([{ x: 0, y: 1.55, z: 0, rx: 0.78, ry: 0.6 }, { x: 0.42, y: 1.35, z: 0.2, rx: 0.52, ry: 0.42 }, { x: -0.4, y: 1.4, z: -0.18, rx: 0.56, ry: 0.44 }, { x: 0.05, y: 1.95, z: -0.1, rx: 0.5, ry: 0.38 }], 1, 30),
+    canopyGeometry(SHADE_TREE, 1, 30),
     // tall, narrow tree (ashoka, eucalyptus)
-    canopyGeometry([{ x: 0, y: 1.5, z: 0, rx: 0.4, ry: 0.85 }, { x: 0.05, y: 2.25, z: 0.03, rx: 0.3, ry: 0.6 }], 2, 46),
+    canopyGeometry(TALL_TREE, 2, 46),
   ];
+  // the same crowns with a third of the triangles, for the distance
+  const farTrunks = [new THREE.CylinderGeometry(0.055, 0.1, 1.1, 4, 1, true), new THREE.CylinderGeometry(0.045, 0.085, 1.0, 4, 1, true)];
+  farTrunks[0]!.translate(0, 0.55, 0);
+  farTrunks[1]!.translate(0, 0.5, 0);
+  const farCanopies = [canopyGeometry(SHADE_TREE, 1, 11, true), canopyGeometry(TALL_TREE, 2, 18, true)];
   const trunkMat = mats.surface('bark', { tint: 0x8a7560, roughness: 1 });
-  const leafMat = () => {
-    const m = new THREE.MeshStandardMaterial({ map: leafTexture(), alphaTest: 0.42, side: THREE.DoubleSide, vertexColors: true, roughness: 0.88 });
-    // keep the outward normals on both faces of a card (a flipped back face would go black)
-    m.onBeforeCompile = (shader) => {
-      shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_begin>', '#undef DOUBLE_SIDED\n#include <normal_fragment_begin>');
-      // a light breeze: crowns sway a little, each tree out of step with its neighbours
-      shader.uniforms.uTime = windTime;
-      shader.vertexShader = 'uniform float uTime;\n' + shader.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
-        #ifdef USE_INSTANCING
-          float swayPhase = instanceMatrix[3].x * 0.9 + instanceMatrix[3].z * 0.7;
-        #else
-          float swayPhase = 0.0;
-        #endif
-        float sway = max(0.0, position.y - 0.9);
-        transformed.x += sin(uTime * 1.1 + swayPhase + position.y * 1.7) * 0.035 * sway;
-        transformed.z += cos(uTime * 0.9 + swayPhase * 1.3 + position.x * 2.1) * 0.025 * sway;`);
-    };
-    return m;
-  };
+  const leafMat = () => leafyMaterial(leafTexture());
   const leafMats = [leafMat(), leafMat()];
-  disposables.push(...trunkGeo, ...canopyGeo, ...leafMats);
+  disposables.push(...trunkGeo, ...canopyGeo, ...farTrunks, ...farCanopies, ...leafMats);
 
-  const chunks = new Map<string, Tree[]>();
-  for (const t of trees) {
-    const key = `${Math.floor(t.x / CHUNK)},${Math.floor(t.z / CHUNK)},${t.species}`;
-    let list = chunks.get(key);
-    if (!list) { list = []; chunks.set(key, list); }
-    list.push(t);
+  const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), colour = new THREE.Color(), bloom = new THREE.Color();
+
+  // trees standing on their own are grown branch by branch; a few in flower
+  const grown = [treeModel(3, GROWN_HEIGHT, 1.05), treeModel(8, GROWN_HEIGHT, 1.2), treeModel(12, GROWN_HEIGHT * 1.15, 0.72)];
+  const grownLeaves = leafyMaterial(leafTexture()), grownFlowers = leafyMaterial(blossomTexture(), { alphaTest: 0.5, roughness: 0.75 }, 0.6);
+  disposables.push(grownLeaves, grownFlowers);
+  for (const g of grown) disposables.push(g.wood, g.leaves, g.flowers);
+  const clumps = new Map<string, Grove>();
+  const groveAt = (t: Tree) => {
+    const i = Math.floor(t.x / GROVE), j = Math.floor(t.z / GROVE), key = `${i},${j}`;
+    let g = clumps.get(key);
+    if (!g) { g = { x: (i + 0.5) * GROVE, z: (j + 0.5) * GROVE, near: false, detailed: new THREE.Group(), simple: new THREE.Group() }; clumps.set(key, g); }
+    return g;
+  };
+  const groves = new Map<string, { model: number; list: Tree[] }>();
+  for (const t of trees) if (t.solo) {
+    const model = t.species === 1 && t.flower === undefined ? 2 : t.tint < 0.5 ? 0 : 1;
+    const key = `${Math.floor(t.x / GROVE)},${Math.floor(t.z / GROVE)},${model}`;
+    let g = groves.get(key);
+    if (!g) { g = { model, list: [] }; groves.set(key, g); }
+    g.list.push(t);
   }
-  const out: THREE.InstancedMesh[] = [];
-  const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), colour = new THREE.Color();
-  for (const list of chunks.values()) {
+  for (const { model, list } of groves.values()) {
+    const g = grown[model]!, inFlower = list.filter((t) => t.flower !== undefined);
+    const stand = (geo: THREE.BufferGeometry, mat: THREE.Material, of: Tree[], tint?: (t: Tree) => void) => {
+      if (!of.length) return;
+      const mesh = new THREE.InstancedMesh(geo, mat, of.length);
+      of.forEach((t, i) => {
+        q.setFromAxisAngle(up, t.rot);
+        m4.compose(new THREE.Vector3(t.x, 0, t.z), q, new THREE.Vector3(t.s, t.s * (0.92 + t.tint * 0.2), t.s));
+        mesh.setMatrixAt(i, m4);
+        if (tint) { tint(t); mesh.setColorAt(i, colour); }
+      });
+      mesh.castShadow = mesh.receiveShadow = true;
+      mesh.computeBoundingSphere();
+      groveAt(list[0]!).detailed.add(mesh);
+    };
+    stand(g.wood, trunkMat, list);
+    stand(g.leaves, grownLeaves, list, (t) => colour.setHSL(0.225 + t.tint * 0.085, 0.5 + ((t.tint * 7) % 1) * 0.2, 0.2 + ((t.tint * 3) % 1) * 0.1));
+    stand(g.flowers, grownFlowers, inFlower, (t) => colour.setHex(BLOSSOMS[t.flower!]!));
+  }
+
+  // crowns of the forest nearby, and the light form of every tree for when its clump is far off
+  const crowns = new Map<string, { list: Tree[]; near: boolean }>();
+  for (const t of trees) for (const near of t.solo ? [false] : [true, false]) {
+    const key = `${near}${Math.floor(t.x / GROVE)},${Math.floor(t.z / GROVE)},${t.species}`;
+    let c = crowns.get(key);
+    if (!c) { c = { list: [], near }; crowns.set(key, c); }
+    c.list.push(t);
+  }
+  for (const { list, near } of crowns.values()) {
     const sp = list[0]!.species;
-    const trunk = new THREE.InstancedMesh(trunkGeo[sp]!, trunkMat, list.length);
-    const leaves = new THREE.InstancedMesh(canopyGeo[sp]!, leafMats[sp]!, list.length);
+    const trunk = new THREE.InstancedMesh((near ? trunkGeo : farTrunks)[sp]!, trunkMat, list.length);
+    const leaves = new THREE.InstancedMesh((near ? canopyGeo : farCanopies)[sp]!, leafMats[sp]!, list.length);
     list.forEach((t, i) => {
       q.setFromAxisAngle(up, t.rot);
       m4.compose(new THREE.Vector3(t.x, 0, t.z), q, new THREE.Vector3(t.s, t.s * (0.9 + t.tint * 0.25), t.s));
@@ -612,6 +691,7 @@ function plantTrees(trees: Tree[], mats: Materials, disposables: { dispose(): vo
       leaves.setMatrixAt(i, m4);
       // deep greens through olive, the dry-season foliage of central India
       colour.setHSL(0.235 + t.tint * 0.085, 0.5 + (t.tint * 7 % 1) * 0.2, sp === 0 ? 0.25 + (t.tint * 3 % 1) * 0.1 : 0.2 + (t.tint * 5 % 1) * 0.09);
+      if (t.flower !== undefined) colour.lerp(bloom.setHex(BLOSSOMS[t.flower]!), 0.5); // its blossom, seen from far off
       leaves.setColorAt(i, colour);
     });
     for (const m of [trunk, leaves]) {
@@ -619,9 +699,15 @@ function plantTrees(trees: Tree[], mats: Materials, disposables: { dispose(): vo
       m.receiveShadow = true;
       m.instanceMatrix.needsUpdate = true;
       m.computeBoundingSphere();
-      out.push(m);
+      const g = groveAt(list[0]!);
+      (near ? g.detailed : g.simple).add(m);
     }
     if (leaves.instanceColor) leaves.instanceColor.needsUpdate = true;
   }
-  return out;
+  const root = new THREE.Group(), clumped = [...clumps.values()];
+  for (const g of clumped) { g.detailed.visible = false; root.add(g.detailed, g.simple); }
+  // trees never move: work their matrices out once, not for thousands of meshes every frame
+  root.updateMatrixWorld(true);
+  root.updateMatrixWorld = () => {};
+  return { root, groves: clumped };
 }

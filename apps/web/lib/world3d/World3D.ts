@@ -6,8 +6,16 @@ import { releaseSignTextures } from './buildings';
 import { BuiltInterior, buildInterior, releaseTileTextures } from './interior';
 import { releaseModelTemplates } from './models';
 import { releaseBikeGeometry } from './vehicles';
-import { BuiltWorld, buildWorld, releaseSceneTextures } from './scene';
+import { BuiltWorld, GROVE, buildWorld, releaseSceneTextures } from './scene';
+import { Clouds } from './clouds';
+import { Grass, viewOfSelf } from './foliage';
+import { EffectPlan, cameraPose, effectPlan, nearDetail, sunRays } from './plan';
+import { FilmPipeline } from './post';
+import { installSoftShadows, softness } from './softShadows';
+import { releaseStonework } from './stonework';
 import type { ActorView, PlacedElement, SceneData } from './types';
+import { Walker, planWalkers, walkerAt } from './walkers';
+import { waterLight } from './water';
 
 const SUN_DIR = new THREE.Vector3(-0.52, 0.74, 0.43).normalize(); // mid-afternoon, from the south-west
 const MOON_DIR = new THREE.Vector3(0.38, 0.8, 0.46).normalize();
@@ -15,7 +23,8 @@ const ROOM_SUN = new THREE.Vector3(-0.22, 1, 0.42).normalize();      // ceiling 
 const MIN_DIST = 3.2, MAX_DIST = 30;
 // most pixels drawn per CSS pixel at each quality step (a 2x screen at full 2x costs four times the fill for little gain)
 const QUALITY_DPR = [1, 1.25, 1.5];
-const MIN_PITCH = THREE.MathUtils.degToRad(7), MAX_PITCH = THREE.MathUtils.degToRad(72);
+// outdoors the camera can sink to the ground and look up at the sky; in rooms it stays above the furniture
+const MIN_PITCH = -0.4, MIN_ROOM_PITCH = THREE.MathUtils.degToRad(7), MAX_PITCH = THREE.MathUtils.degToRad(72);
 
 /**
  * The 3D view of a space's outdoors: real building outlines, textured ground, sun and shadows,
@@ -30,7 +39,6 @@ export class World3D {
   private sun = new THREE.DirectionalLight(0xfff1dc, 3.1);
   private mats: Materials;
   private world: BuiltWorld | null = null;
-  private cullCentre = new THREE.Vector3();
   private room: BuiltInterior | null = null;
   private sky = new Sky();
   private hemi = new THREE.HemisphereLight(0xcfe4ff, 0x6b7a4a, 0.75);
@@ -73,12 +81,20 @@ export class World3D {
   private night = false;
   private lastClock = 0;
   private indoors = false;
+  private plan: EffectPlan = effectPlan({ quality: 0, indoors: true, night: false });
+  private film: FilmPipeline;
+  private clouds = new Clouds();
+  private grass: Grass | null = null;
+  private walkers: Walker[] = [];
+  private data: SceneData | null = null;
+  private sunAt = new THREE.Vector2();
 
   /**
    * `onFail` is told when the view can't go on (the GPU dropped the WebGL context, or the
    * character models would not load after a few tries), so the page can fall back to the 2D map.
    */
   constructor(private canvas: HTMLCanvasElement, private onFail?: (reason: string) => void) {
+    installSoftShadows(); // before any material is compiled
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     canvas.addEventListener('webglcontextlost', this.onContextLost);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -86,6 +102,7 @@ export class World3D {
     this.renderer.toneMappingExposure = 0.7;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.film = new FilmPipeline(this.renderer);
     this.mats = new Materials(Math.min(8, this.renderer.capabilities.getMaxAnisotropy()));
 
     // sky, and the same sky as the light that fills shadows and shows in glass
@@ -97,7 +114,15 @@ export class World3D {
     u.mieCoefficient!.value = 0.006;
     u.mieDirectionalG!.value = 0.82;
     u.sunPosition!.value.copy(SUN_DIR);
-    this.scene.add(sky);
+    // a deeper blue overhead, sinking into the haze that far-off things fade to
+    const skyOut = 'gl_FragColor = vec4( retColor, 1.0 );';
+    if (sky.material.fragmentShader.includes(skyOut)) {
+      u.uHaze = { value: this.fog.color };
+      sky.material.fragmentShader = `uniform vec3 uHaze;\n${sky.material.fragmentShader}`.replace(skyOut, `
+        float skyUp = normalize( vWorldPosition - cameraPosition ).y;
+        gl_FragColor = vec4( mix( uHaze * 1.15, retColor * vec3( 0.50, 0.68, 0.98 ), smoothstep( -0.02, 0.30, skyUp ) ), 1.0 );`);
+    }
+    this.scene.add(sky, this.clouds.mesh);
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     const envScene = new THREE.Scene();
     const envSky = new Sky();
@@ -154,7 +179,12 @@ export class World3D {
   load(data: SceneData) {
     this.unload();
     this.world = buildWorld(data, this.mats);
+    this.data = data;
     this.scene.add(this.world.group);
+    if (this.world.mask) {
+      this.grass = new Grass(this.world.mask);
+      this.scene.add(this.grass.mesh);
+    }
     this.setIndoors(false);
     this.applyClock();
   }
@@ -222,6 +252,25 @@ export class World3D {
     for (const m of this.shownAll) this.scene.add(m);
   }
 
+  /** Turns effects on or off for where we are, the time of day and what this machine can manage. */
+  private replan() {
+    const plan = effectPlan({ quality: this.quality, indoors: this.indoors, night: this.night, backdrop: this.pitchOverride !== null });
+    this.plan = plan;
+    if (!plan.post) this.film.release();
+    this.clouds.steps = plan.clouds;
+    if (this.grass) this.grass.side = plan.grass;
+    if (this.world?.petals) this.world.petals.visible = plan.petals;
+    this.walkers = this.data && plan.walkers ? planWalkers(this.data, plan.walkers) : [];
+    this.compiledParts = -1; // shaders differ between the film pipeline and the plain canvas
+  }
+
+  /** Compiles for whatever the next frame is drawn into. */
+  private compile(o: THREE.Object3D) {
+    this.renderer.setRenderTarget(this.plan.post ? this.film.target(this.plan) : null);
+    this.renderer.compile(o, this.camera, this.scene);
+    this.renderer.setRenderTarget(null);
+  }
+
   /** Hour of the day on campus (India Standard Time), or ?hour=… in the address for a look at another time. */
   private campusHour() {
     const forced = typeof location !== 'undefined' ? Number(new URLSearchParams(location.search).get('hour')) : NaN;
@@ -240,7 +289,7 @@ export class World3D {
     if (this.night) {
       this.outdoorSun.copy(MOON_DIR);
       this.sun.color.setHex(0x9fb6ff);
-      this.sun.intensity = 0.6;
+      this.sun.intensity = 0.85;
       this.hemi.color.setHex(0x93a6dc);
       this.hemi.groundColor.setHex(0x1c222b);
       this.hemi.intensity = 0.5;
@@ -258,10 +307,10 @@ export class World3D {
       this.outdoorSun.set(-Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el)).normalize();
       const high = THREE.MathUtils.smoothstep(day, 0.05, 0.55);
       this.sun.color.setHex(0xffa55c).lerp(new THREE.Color(0xfff1dc), high);
-      this.sun.intensity = 2.0 + 1.1 * high;
+      this.sun.intensity = 2.5 + 1.2 * high;
       this.hemi.color.setHex(0xe9c9b0).lerp(new THREE.Color(0xcfe4ff), high);
       this.hemi.groundColor.setHex(0x6b7a4a);
-      this.hemi.intensity = 0.62 + 0.13 * high;
+      this.hemi.intensity = 0.5 + 0.1 * high;
       this.sky.visible = true;
       this.scene.background = null;
       const u = this.sky.material.uniforms;
@@ -276,6 +325,18 @@ export class World3D {
     }
     this.sunDir = this.outdoorSun;
     if (this.world?.lampGlow) this.world.lampGlow.visible = this.night;
+    this.world?.night?.(this.night);
+    const bright = this.night ? 0.1 : 0.75 + 0.25 * THREE.MathUtils.smoothstep(day, 0.05, 0.5), c = this.clouds.mesh.material.uniforms;
+    waterLight.uSun.value.copy(this.outdoorSun);
+    waterLight.uSunColour.value.copy(this.sun.color).multiplyScalar(this.night ? 0.35 : 1.6);
+    waterLight.uHorizon.value.copy(this.fog.color).multiplyScalar(this.night ? 1.5 : 1);
+    waterLight.uSky.value.setHex(this.night ? 0x101c38 : 0x4f86c4).lerp(this.fog.color, this.night ? 0 : (1 - bright) * 1.6);
+    waterLight.uDay.value = bright;
+    c.uSun!.value.copy(this.outdoorSun);
+    c.uLight!.value.copy(this.sun.color).multiplyScalar(this.night ? 0.10 : 1.25);
+    c.uShade!.value.copy(this.hemi.color).multiplyScalar(this.night ? 0.05 : 0.7);
+    c.uHaze!.value.copy(this.fog.color);
+    this.replan();
   }
 
   private setIndoors(indoors: boolean) {
@@ -286,7 +347,7 @@ export class World3D {
     this.scene.background = indoors ? new THREE.Color(0x0c0d10) : null;
     this.sunDir = indoors ? ROOM_SUN : this.outdoorSun;
     // the camera keeps facing the way it was; rooms are seen from a little higher and closer
-    this.pitch = THREE.MathUtils.degToRad(indoors ? 14 : 21);
+    this.pitch = THREE.MathUtils.degToRad(indoors ? 14 : 16);
     this.dist = this.distTarget = indoors ? 4.6 : 8; // inside, the camera stays under the ceiling
     this.clearDist = Infinity;
     this.renderer.toneMappingExposure = 0.7;
@@ -297,7 +358,7 @@ export class World3D {
     this.hemi.color.setHex(indoors ? 0xfff6ea : 0xcfe4ff);
     this.hemi.groundColor.setHex(indoors ? 0x9a9084 : 0x6b7a4a);
     this.scene.environmentIntensity = indoors ? 0.3 : 0.55;
-    this.sun.shadow.radius = indoors ? 5 : 1;
+    this.replan();
   }
 
   /**
@@ -329,6 +390,9 @@ export class World3D {
   }
 
   private unload() {
+    if (this.grass) { this.scene.remove(this.grass.mesh); this.grass.dispose(); this.grass = null; }
+    this.data = null;
+    this.walkers = [];
     if (!this.world) return;
     this.scene.remove(this.world.group);
     this.world.dispose();
@@ -354,6 +418,7 @@ export class World3D {
   cinematic(dist: number, pitchDeg: number) {
     this.dist = this.distTarget = dist;
     this.pitchOverride = THREE.MathUtils.degToRad(pitchDeg);
+    this.replan();
   }
 
   /** Swings the camera round the player and tilts it; dx, dy in CSS pixels of drag. */
@@ -361,7 +426,7 @@ export class World3D {
     dx *= sensitivity; dy *= sensitivity;
     this.yawTarget -= dx * 0.0055;
     this.yaw = this.yawTarget;
-    this.pitch = Math.min(MAX_PITCH, Math.max(MIN_PITCH, this.pitch + dy * 0.004));
+    this.pitch = Math.min(MAX_PITCH, Math.max(this.indoors ? MIN_ROOM_PITCH : MIN_PITCH, this.pitch + dy * 0.004));
   }
 
   /** Turns the camera by a step (keyboard). */
@@ -421,7 +486,8 @@ export class World3D {
     this.yaw += (this.yawTarget - this.yaw) * (1 - Math.exp(-seconds * 10));
     const pitch = this.pitchOverride ?? this.pitch;
     // something solid between the player and the camera: come in closer (quickly, but not in one jump), ease back out after
-    const back = this.tmp.set(Math.sin(this.yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(this.yaw) * Math.cos(pitch));
+    const reachPose = cameraPose(pitch, this.dist);
+    const back = this.tmp.set(Math.sin(this.yaw) * reachPose.flat, reachPose.y - 0.8, Math.cos(this.yaw) * reachPose.flat).normalize();
     let clear = Infinity;
     const blockers = this.pitchOverride === null ? this.world?.blockers : undefined;
     if (blockers?.length) {
@@ -434,9 +500,11 @@ export class World3D {
     if (!isFinite(this.clearDist)) this.clearDist = room;
     this.clearDist += (room - this.clearDist) * Math.min(1, seconds * (room < this.clearDist ? 16 : 3.5));
     const dist = Math.min(this.dist, this.clearDist);
-    const flat = Math.cos(pitch) * dist;
-    this.camera.position.set(this.focus.x + Math.sin(this.yaw) * flat, Math.max(0.35, Math.sin(pitch) * dist + 0.7), this.focus.z + Math.cos(this.yaw) * flat);
-    this.camera.lookAt(this.focus.x, 0.85, this.focus.z);
+    const pose = cameraPose(pitch, dist);
+    this.camera.position.set(this.focus.x + Math.sin(this.yaw) * pose.flat, pose.y, this.focus.z + Math.cos(this.yaw) * pose.flat);
+    this.camera.lookAt(this.focus.x, pose.lookY, this.focus.z);
+    this.camera.updateMatrixWorld();
+    viewOfSelf.value.set(this.focus.x, 0.6, this.focus.z).applyMatrix4(this.camera.matrixWorldInverse);
 
     // sun shadows cover what the camera sees, snapped to shadow texels so edges don't crawl
     const reach = Math.min(46, Math.max(22, this.dist * 1.7));
@@ -446,6 +514,8 @@ export class World3D {
       cam.near = 1; cam.far = 220;
       cam.updateProjectionMatrix();
     }
+    // rooms keep the standard filter; so does the lowest quality, where the radius is a plain blur
+    this.sun.shadow.radius = this.plan.softShadows ? softness(0.05, 219, reach * 2) : this.indoors && this.quality === 0 ? 5 : 1;
     const texel = (reach * 2) / this.sun.shadow.mapSize.x;
     // centred a little ahead of the player, where most of the view is
     const fx = Math.round((this.focus.x - Math.sin(this.yaw) * reach * 0.3) / texel) * texel, fz = Math.round((this.focus.z - Math.cos(this.yaw) * reach * 0.3) / texel) * texel;
@@ -455,7 +525,9 @@ export class World3D {
     // people
     if (this.factory.ready) {
       const seen = new Set<string>();
-      for (const a of actors) {
+      const strollers = this.walkers.map((w): ActorView => ({ id: w.id, avatar: w.avatar, seated: false, self: false, ...walkerAt(w, now / 1000) }))
+        .filter((a) => Math.hypot(a.x - self.x, a.y - self.y) < 60);
+      for (const a of [...actors, ...strollers]) {
         seen.add(a.id);
         let c = this.people.get(a.id);
         if (c && c.avatar !== a.avatar) { this.removePerson(a.id); c = undefined; }
@@ -464,7 +536,7 @@ export class World3D {
           if (a.self) c.markSelf();
           this.people.set(a.id, c);
           this.scene.add(c.group);
-          this.renderer.compile(c.group, this.camera, this.scene);
+          this.compile(c.group);
         }
         c.update(seconds, now, a);
       }
@@ -495,27 +567,38 @@ export class World3D {
     const parts = this.world ? this.world.group.children.length : 0;
     if (parts !== this.compiledParts && this.world) {
       this.compiledParts = parts;
-      this.renderer.compile(this.world.group, this.camera, this.scene);
+      this.compile(this.world.group);
     }
     this.cullBeyondFog();
-    this.renderer.render(this.scene, this.camera);
+    this.grass?.update(this.tmp.set(this.focus.x - Math.sin(this.yaw) * 7, 0, this.focus.z - Math.cos(this.yaw) * 7), this.focus);
+    this.clouds.mesh.material.uniforms.uTime!.value = now / 1000;
+    if (!this.plan.post) { this.renderer.render(this.scene, this.camera); return; }
+    const front = this.tmp.copy(this.sunDir).transformDirection(this.camera.matrixWorldInverse).z < 0;
+    const sun = this.tmp.copy(this.sunDir).multiplyScalar(500).add(this.camera.position).project(this.camera);
+    this.sunAt.set(sun.x * 0.5 + 0.5, sun.y * 0.5 + 0.5);
+    this.film.render(this.scene, this.camera, this.plan, {
+      time: now / 1000, sun: this.sunAt, beams: 0.55 * sunRays({ x: sun.x, y: sun.y, front }).strength,
+      beamTint: this.sun.color, warm: this.night ? 0 : 1, bloom: this.night ? 0.5 : 0.22,
+    });
   }
 
-  /** Hide the world's far-cull meshes whose bounds lie wholly beyond the fog (fully fogged anyway).
-   *  Their shadows can't reach the view either: the shadow camera covers ~46 around the player. */
+  /** Hides clumps of trees wholly beyond the fog (fully fogged anyway) and picks how much detail the
+   *  others get. Their shadows can't reach the view: the shadow camera covers ~46 around the player. */
   private cullBeyondFog() {
-    const list = this.world?.farCull;
-    if (!list) return;
+    const groves = this.world?.groves;
+    if (!groves) return;
     // Fog goes by depth along the view, not distance: at the screen's corners a thing is farther
     // away than its depth, so the distance limit is the fog's end divided by the corner's cosine.
-    const cam = this.camera;
+    const cam = this.camera, at = cam.position;
     const halfDiagonal = Math.atan(Math.tan(THREE.MathUtils.degToRad(cam.fov / 2)) * Math.hypot(1, cam.aspect));
-    const limit = this.fog.far / Math.cos(halfDiagonal) + 8, centre = this.cullCentre;
-    for (const m of list) {
-      const b = m.boundingSphere;
-      if (!b) continue;
-      centre.copy(b.center).applyMatrix4(m.matrixWorld);
-      m.visible = centre.distanceTo(this.camera.position) - b.radius < limit;
+    const limit = this.fog.far / Math.cos(halfDiagonal) + 8 + GROVE;
+    for (const g of groves) {
+      const shown = Math.hypot(g.x - at.x, g.z - at.z) < limit;
+      // branch by branch nearby (never at the lowest quality)
+      const gap = Math.max(Math.abs(g.x - this.focus.x), Math.abs(g.z - this.focus.z)) - GROVE / 2;
+      g.near = this.quality > 0 && nearDetail(gap, g.near);
+      g.detailed.visible = shown && g.near;
+      g.simple.visible = shown && !g.near;
     }
   }
 
@@ -530,6 +613,7 @@ export class World3D {
     this.quality--;
     this.renderer.setPixelRatio(Math.min(this.dpr, QUALITY_DPR[this.quality]!));
     this.renderer.setSize(this.width, this.height, false);
+    this.replan();
     if (this.quality === 0) {
       this.sun.shadow.mapSize.set(1024, 1024);
       this.sun.shadow.map?.dispose();
@@ -589,6 +673,8 @@ export class World3D {
     this.shown = null;
     this.mountShown(); // takes down the shared screen's meshes and video texture
     this.factory.dispose();
+    this.film.dispose();
+    this.clouds.dispose();
     this.mats.dispose();
     this.marker.geometry.dispose();
     (this.marker.material as THREE.Material).dispose();
@@ -600,6 +686,7 @@ export class World3D {
     // textures shared by every world on the page hold a listener per renderer; free them so this
     // renderer can go (the next world re-uploads them)
     releaseSceneTextures();
+    releaseStonework();
     releaseSignTextures();
     releaseTileTextures();
     releaseModelTemplates();

@@ -71,7 +71,7 @@ function template(file: string) {
   return t;
 }
 
-export interface ModelProp { key: string; x: number; y: number; w: number; h: number; seed: number }
+export interface ModelProp { key: string; x: number; y: number; w: number; h: number; seed: number; /** height it stands at (boats float on lowered water) */ level?: number }
 
 /**
  * Stands a model on each prop's footprint. Returns straight away; models appear as they load.
@@ -99,7 +99,7 @@ export function placeModels(props: ModelProp[], parent: THREE.Group, solid: THRE
       holder.add(model);
       const wantX = alongX && !vertical;
       holder.rotation.y = (modelAlongX === wantX ? 0 : Math.PI / 2) + (spec.turn ?? 0) + (p.seed % 2 && (spec.paint || spec.clip) ? Math.PI : 0);
-      holder.position.set(p.x + p.w / 2, 0, p.y + p.h / 2);
+      holder.position.set(p.x + p.w / 2, p.level ?? 0, p.y + p.h / 2);
       if (spec.paint) {
         const colour = CAR_PAINT[p.key.split('-').pop()!];
         model.traverse((o) => {
