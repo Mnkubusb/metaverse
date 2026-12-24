@@ -1,11 +1,10 @@
 import * as THREE from 'three';
+import { DOOR_H, DoorGap, PLINTH, STOREY, buildFacade, hipRoof, parapet } from './facade';
 import { MeshBuilder, Pt, hash2, offsetRing, openRing, signedArea } from './geometry';
 import { Materials } from './materials';
 import type { SceneDoor, SceneFeature } from './types';
 
-export const STOREY = 1.25;   // tiles per floor
-const PLINTH = 0.16;
-const DOOR_H = 1.5;
+export { STOREY };
 
 // Wall and roof colours per roof style from the generator (a sandstone, b red tile, c dark, d white).
 const CAMPUS_STYLE: Record<string, { wall: number; band: number; roof: number; roofTex: string }> = {
@@ -17,23 +16,6 @@ const CAMPUS_STYLE: Record<string, { wall: number; band: number; roof: number; r
 // Painted house fronts of an Indian town.
 const HOUSE_WALLS = [0xf1e3c8, 0xe9c7b0, 0xcfe0d8, 0xf3d9a4, 0xd7dbe8, 0xf0efe9, 0xe6b8a8, 0xc9dcc0, 0xf5e6b8, 0xd9c7e0];
 
-interface Opening { x0: number; x1: number; z0: number; z1: number }
-
-/** Parameter range of segment a->b that lies inside the rectangle, or null. */
-function clipToRect(a: Pt, b: Pt, r: Opening): [number, number] | null {
-  let t0 = 0, t1 = 1;
-  const d = [b[0] - a[0], b[1] - a[1]];
-  const checks: [number, number][] = [
-    [-d[0]!, a[0] - r.x0], [d[0]!, r.x1 - a[0]], [-d[1]!, a[1] - r.z0], [d[1]!, r.z1 - a[1]],
-  ];
-  for (const [p, q] of checks) {
-    if (Math.abs(p) < 1e-9) { if (q < 0) return null; continue; }
-    const t = q / p;
-    if (p < 0) { if (t > t1) return null; if (t > t0) t0 = t; } else { if (t < t0) return null; if (t < t1) t1 = t; }
-  }
-  return t1 - t0 > 1e-4 ? [t0, t1] : null;
-}
-
 export interface BuiltBuilding {
   group: THREE.Group;
   /** footprint bounds, for quick rejection when testing what hides the player */
@@ -41,9 +23,8 @@ export interface BuiltBuilding {
 }
 
 /**
- * One building: plastered walls with a painted plinth and floor bands, rows of framed windows
- * with sunshades, an overhanging roof slab with water tanks, and (for named buildings) a cut
- * doorway where the map's door tiles are.
+ * One building: its facade (facade.ts), an overhanging roof slab with a parapet and water tanks or
+ * a tiled roof, and (for named buildings) a cut doorway where the map's door tiles are.
  */
 export function buildBuilding(f: SceneFeature, mats: Materials, door: SceneDoor | undefined): BuiltBuilding | null {
   let ring = openRing(f.p);
@@ -63,8 +44,7 @@ export function buildBuilding(f: SceneFeature, mats: Materials, door: SceneDoor 
         roof: hash2(seed, 3) < 0.25 ? 0xff9a78 : 0xd8d4c8, roofTex: hash2(seed, 3) < 0.25 ? 'rooftiles' : 'concrete' }
     : CAMPUS_STYLE[f.style ?? 'd'] ?? CAMPUS_STYLE.d!;
 
-  const walls = new MeshBuilder(), trim = new MeshBuilder(), frames = new MeshBuilder(), glass = new MeshBuilder();
-  const roof = new MeshBuilder(), dark = new MeshBuilder();
+  const roof = new MeshBuilder();
 
   // where the south wall actually runs at the door (outlines don't follow the tile grid exactly)
   let wallZ: number | null = null;
@@ -77,86 +57,27 @@ export function buildBuilding(f: SceneFeature, mats: Materials, door: SceneDoor 
       if (z > door.y - 1.5 && z < door.y + 3.5 && (wallZ === null || z > wallZ)) wallZ = z;
     }
   }
-  const opening: Opening | null = door && wallZ !== null ? { x0: door.x + 0.08, x1: door.x + 1.92, z0: wallZ - 0.45, z1: wallZ + 0.45 } : null;
+  const opening: DoorGap | null = door && wallZ !== null ? { x0: door.x + 0.08, x1: door.x + 1.92, z0: wallZ - 0.45, z1: wallZ + 0.45 } : null;
 
-  const edgeWalls = (r: Pt[], outer: boolean) => {
-    let run = 0;
-    for (let i = 0; i < r.length; i++) {
-      const a = r[i]!, b = r[(i + 1) % r.length]!;
-      const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
-      if (len < 1e-3) continue;
-      const ux = (b[0] - a[0]) / len, uz = (b[1] - a[1]) / len;
-      const nx = -uz, nz = ux; // outward
-      const at = (t: number, off = 0): Pt => [a[0] + ux * len * t + nx * off, a[1] + uz * len * t + nz * off];
-      const span = (t0: number, t1: number, y0: number, y1: number, target: MeshBuilder, off = 0, scale = 3) => {
-        const p = at(t0, off), q = at(t1, off);
-        target.wall(p[0], p[1], q[0], q[1], y0, y1, scale, run + len * t0);
-      };
+  const front = f.house && !door ? houseDoorAt(ring, seed) : null;
+  const { walls, reveals, trim, frames, glass, dark, pipes } = buildFacade(ring, holes, { floors, house: !!f.house, seed, opening, clear: front ?? undefined });
+  walls.join(reveals);
 
-      const cut = outer && opening ? clipToRect(a, b, opening) : null;
-      const parts: [number, number, number][] = cut
-        ? [[0, cut[0], 0], [cut[0], cut[1], DOOR_H], [cut[1], 1, 0]]
-        : [[0, 1, 0]];
-      for (const [t0, t1, base] of parts) {
-        if (t1 - t0 < 1e-4) continue;
-        span(t0, t1, Math.max(base, PLINTH), height, walls);
-        if (base < PLINTH) span(t0, t1, 0, PLINTH + 0.02, trim, 0.025);
-      }
-      // floor bands and the roof-line band
-      for (let fl = 1; fl <= floors; fl++) {
-        const y = PLINTH + fl * STOREY;
-        span(0, 1, y - 0.07, y + (fl === floors ? 0 : 0.05), trim, 0.02);
-      }
-
-      // windows: evenly spaced along the edge, one row per floor
-      const count = Math.floor((len - 0.5) / (f.house ? 1.3 : 1.15));
-      if (count >= 1) {
-        const ww = 0.52, wh = 0.62;
-        for (let fl = 0; fl < floors; fl++) {
-          const sill = PLINTH + fl * STOREY + 0.42;
-          let any = false;
-          for (let k = 0; k < count; k++) {
-            const tc = (k + 0.5) / count;
-            const t0 = tc - ww / 2 / len, t1 = tc + ww / 2 / len;
-            if (cut && fl === 0 && t1 > cut[0] - 0.02 && t0 < cut[1] + 0.02) continue;
-            any = true;
-            span(t0 - 0.05 / len, t1 + 0.05 / len, sill - 0.05, sill + wh + 0.05, frames, 0.012, 1);
-            span(t0, t1, sill, sill + wh, glass, 0.024, 1);
-            // mullion and transom
-            span(tc - 0.012 / len, tc + 0.012 / len, sill, sill + wh, frames, 0.03, 1);
-            span(t0, t1, sill + wh * 0.62, sill + wh * 0.62 + 0.025, frames, 0.03, 1);
-            // sill
-            const s0 = at(t0 - 0.07 / len, 0), s1 = at(t1 + 0.07 / len, 0);
-            slab(trim, s0, s1, nx, nz, 0.07, sill - 0.09, sill - 0.05);
-          }
-          // one long sunshade (chajja) over the row
-          if (any && !f.house) slab(trim, at(0.02), at(0.98), nx, nz, 0.2, sill + wh + 0.09, sill + wh + 0.14);
-        }
-      }
-      run += len;
-    }
-  };
-  edgeWalls(ring, true);
-  holes.forEach((h) => edgeWalls(h, false));
-
-  // roof: an overhanging slab, with a parapet-height rim
-  const over = f.house ? 0.1 : 0.18;
-  const slabRing = offsetRing(ring, over);
-  const slabHoles = holes.map((h) => offsetRing(h, -over)); // the slab overhangs into courtyards too
+  // roof: tiled and sloping where the outline allows, else an overhanging slab with a low wall round it
   const top = height + 0.13;
-  roof.cap(slabRing, slabHoles, top, 2.5);
-  const rim = (r: Pt[]) => {
-    for (let i = 0; i < r.length; i++) {
-      const a = r[i]!, b = r[(i + 1) % r.length]!;
-      trim.wall(a[0], a[1], b[0], b[1], height - 0.02, top, 3);
-    }
-  };
-  rim(slabRing);
-  slabHoles.forEach(rim);
+  const sloping = style.roofTex === 'rooftiles' && !holes.length && hipRoof(roof, trim, ring, height + 0.07, 0.3);
+  if (!sloping) {
+    const over = f.house ? 0.1 : 0.18;
+    const slabRing = offsetRing(ring, over);
+    const slabHoles = holes.map((h) => offsetRing(h, -over)); // the slab overhangs into courtyards too
+    roof.cap(slabRing, slabHoles, top, 2.5);
+    for (const r of [slabRing, ...slabHoles]) r.forEach((a, i) => { const b = r[(i + 1) % r.length]!; trim.wall(a[0], a[1], b[0], b[1], height - 0.02, top, 3); });
+    parapet(walls, trim, ring, holes, top, f.house ? 0.24 : 0.3);
+  }
 
   // rooftop clutter on the larger roofs: black water tanks on stands and a stair-head room
   const area = Math.abs(signedArea(ring));
-  if (area > 14) {
+  if (area > 14 && !sloping) {
     const contour = ring.map(([x, z]) => new THREE.Vector2(x, z));
     const hs = holes.map((h) => h.map(([x, z]) => new THREE.Vector2(x, z)));
     const all = [...ring, ...holes.flat()];
@@ -191,19 +112,13 @@ export function buildBuilding(f: SceneFeature, mats: Materials, door: SceneDoor 
   add(glass, mats.glass(), false);
   add(roof, mats.surface(style.roofTex, { tint: style.roof, roughness: 0.9 }));
   add(dark, mats.plain(0x16181a, { roughness: 0.55 }));
+  add(pipes, mats.plain(f.house ? 0x8d8f90 : 0xd9d2c2, { roughness: 0.5 }));
 
   if (door) group.add(entrance(door, wallZ ?? door.y + 2, f.n ?? '', mats, style.wall, style.band));
-  else if (f.house) houseDoor(group, ring, mats, seed);
+  else if (front) houseDoor(group, front, mats, seed);
 
   const box = new THREE.Box3().setFromObject(group);
   return { group, box };
-}
-
-/** A thin slab along a->b projecting `depth` outwards between heights y0..y1 (front and top faces). */
-function slab(b: MeshBuilder, p: Pt, q: Pt, nx: number, nz: number, depth: number, y0: number, y1: number) {
-  const fx0 = p[0] + nx * depth, fz0 = p[1] + nz * depth, fx1 = q[0] + nx * depth, fz1 = q[1] + nz * depth;
-  b.wall(fx0, fz0, fx1, fz1, y0, y1);
-  b.quad(new THREE.Vector3(fx0, y1, fz0), new THREE.Vector3(fx1, y1, fz1), new THREE.Vector3(q[0], y1, q[1]), new THREE.Vector3(p[0], y1, p[1]), [0, 0, 1, 1]);
 }
 
 function tank(b: MeshBuilder, cx: number, y: number, cz: number, r: number, h: number, segs = 10) {
@@ -216,19 +131,23 @@ function tank(b: MeshBuilder, cx: number, y: number, cz: number, r: number, h: n
   }
 }
 
-/** A small painted door on the south-most wall of a house. */
-function houseDoor(group: THREE.Group, ring: Pt[], mats: Materials, seed: number) {
+/** Where a house has its door: near the middle of its south-most wall. */
+function houseDoorAt(ring: Pt[], seed: number) {
   let best: [Pt, Pt] | null = null;
   for (let i = 0; i < ring.length; i++) {
     const a = ring[i]!, b = ring[(i + 1) % ring.length]!;
     if (Math.abs(a[1] - b[1]) > 0.01 || Math.abs(a[0] - b[0]) < 1) continue;
     if (!best || a[1] > best[0][1]) best = [a, b];
   }
-  if (!best) return;
-  const [a, b] = best;
-  const cx = (a[0] + b[0]) / 2 + (hash2(seed, 41) - 0.5) * 0.3, z = a[1] + 0.02;
+  return best && { x: (best[0][0] + best[1][0]) / 2 + (hash2(seed, 41) - 0.5) * 0.3, z: best[0][1] };
+}
+
+/** A small painted door standing just proud of the wall. */
+function houseDoor(group: THREE.Group, at: { x: number; z: number }, mats: Materials, seed: number) {
+  const cx = at.x, z = at.z + 0.045;
   const m = new MeshBuilder();
-  m.quad(new THREE.Vector3(cx - 0.24, 0, z), new THREE.Vector3(cx + 0.24, 0, z), new THREE.Vector3(cx + 0.24, 0.98, z), new THREE.Vector3(cx - 0.24, 0.98, z), [0, 0, 1, 1]);
+  m.bevelBox(cx - 0.24, 0, at.z - 0.02, cx + 0.24, 0.98, z, 0.01);
+  for (const [y0, y1] of [[0.12, 0.44], [0.54, 0.88]] as const) for (const s of [-1, 1]) m.bevelBox(cx + s * 0.11 - 0.075, y0, z - 0.02, cx + s * 0.11 + 0.075, y1, z + 0.012, 0.012);
   const colours = [0x6b3f2a, 0x2f5d50, 0x34506b, 0x7a2f2f];
   const mesh = new THREE.Mesh(m.build(), mats.plain(colours[Math.floor(hash2(seed, 43) * colours.length)]!, { roughness: 0.6 }));
   mesh.receiveShadow = true;
@@ -278,14 +197,19 @@ function entrance(door: SceneDoor, wallZ: number, name: string, mats: Materials,
   const mid = (x0 + x1) / 2, dz = zBack + 0.02;
   for (const [a, b] of [[mid - 0.62, mid - 0.02], [mid + 0.02, mid + 0.62]] as const) {
     wood.quad(new THREE.Vector3(a, 0, dz), new THREE.Vector3(b, 0, dz), new THREE.Vector3(b, 1.22, dz), new THREE.Vector3(a, 1.22, dz), [0, 0, 0.6, 1.2]);
+    for (const [y0, y1] of [[0.1, 0.5], [0.76, 1.14]] as const) wood.bevelBox(a + 0.08, y0, dz - 0.02, b - 0.08, y1, dz + 0.025, 0.02); // raised panels
   }
   brass.box(mid - 0.09, 0.56, dz, mid - 0.05, 0.7, dz + 0.03);
   brass.box(mid + 0.05, 0.56, dz, mid + 0.09, 0.7, dz + 0.03);
   // canopy on two columns, over a paved landing
   const cz0 = wallZ - 0.04, cz1 = wallZ + 1.2;
   conc.cap([[x0, zBack], [x1, zBack], [x1, zFront], [x0, zFront]], [], 0.03, 2);
-  conc.box(x0 - 0.35, DOOR_H + 0.02, cz0, x1 + 0.35, DOOR_H + 0.15, cz1, 3);
-  for (const cx of [x0 - 0.22, x1 + 0.22]) conc.box(cx - 0.09, 0, cz1 - 0.3, cx + 0.09, DOOR_H + 0.02, cz1 - 0.12, 3);
+  conc.bevelBox(x0 - 0.35, DOOR_H + 0.02, cz0, x1 + 0.35, DOOR_H + 0.15, cz1, 0.02, 3);
+  for (const cx of [x0 - 0.22, x1 + 0.22]) { // columns, with a foot and a head
+    conc.bevelBox(cx - 0.08, 0, cz1 - 0.29, cx + 0.08, DOOR_H + 0.02, cz1 - 0.13, 0.025, 3);
+    conc.bevelBox(cx - 0.105, 0, cz1 - 0.315, cx + 0.105, 0.14, cz1 - 0.105, 0.015, 3);
+    conc.bevelBox(cx - 0.105, DOOR_H - 0.07, cz1 - 0.315, cx + 0.105, DOOR_H + 0.02, cz1 - 0.105, 0.015, 3);
+  }
   const add = (b: MeshBuilder, m: THREE.Material, cast = true) => {
     const mesh = new THREE.Mesh(b.build(), m);
     mesh.castShadow = cast;
@@ -294,12 +218,12 @@ function entrance(door: SceneDoor, wallZ: number, name: string, mats: Materials,
   };
   add(inner, mats.plain(new THREE.Color(wallTint).multiplyScalar(0.55).getHex(), { roughness: 0.95 }), false);
   add(wood, mats.surface('wood', { tint: 0xd9a070, roughness: 0.6 }), false);
-  add(brass, mats.plain(0xc9a24a, { roughness: 0.3, metalness: 0.9 }), false);
+  add(brass, mats.plain(0xc9a24a, { roughness: 0.3, metalness: 1 }), false);
   add(conc, mats.surface('concrete', { tint: 0xf0ece2, roughness: 0.9 }));
   // name board standing on the canopy's front edge
   if (name) {
     const w = Math.min(3.4, Math.max(1.9, name.length * 0.17 + 0.5)), h = 0.42;
-    const board = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshStandardMaterial({ map: signTexture(name.toUpperCase(), w / h), roughness: 0.6 }));
+    const board = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mats.sign(signTexture(name.toUpperCase(), w / h)));
     board.position.set(mid, DOOR_H + 0.15 + h / 2 + 0.02, cz1 - 0.04);
     board.castShadow = true;
     g.add(board);

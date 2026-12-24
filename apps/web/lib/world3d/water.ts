@@ -3,7 +3,8 @@ import { cutAcross, flowDirection } from './flow';
 import { FlatBuilder, MeshBuilder, Pt, hash2, offsetRing, openRing, signedArea } from './geometry';
 import type { Landmarks } from './landmarks';
 import { sceneLight } from './light';
-import type { Materials } from './materials';
+import { mirrorUniforms } from './mirror';
+import { smooth, type Materials } from './materials';
 import { cliffMesh } from './sdf';
 import type { SceneFeature } from './types';
 import { windTime } from './foliage';
@@ -139,7 +140,7 @@ function underwater(base: THREE.MeshStandardMaterial, body: Body) {
   return m;
 }
 
-/** The surface: clear looking down, a mirror of the sky at a slant, with foam along the banks. */
+/** The surface: clear looking down, a mirror of the world (or, on slower machines, just the sky) at a slant, with foam along the banks. */
 function surfaceMaterial(body: Body) {
   const m = new THREE.ShaderMaterial({
     uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { uFlow: { value: new THREE.Vector2(...body.flow) }, uMurk: { value: body.steps ? 0.10 : 0.45 } }]),
@@ -149,7 +150,7 @@ function surfaceMaterial(body: Body) {
       void main() { vBank = aBank; vec4 w = modelMatrix * vec4(position, 1.0); vAt = w.xyz; vec4 mvPosition = viewMatrix * w; gl_Position = projectionMatrix * mvPosition;
         #include <fog_vertex>
       }`,
-    fragmentShader: `varying vec3 vAt; varying float vBank; uniform vec2 uFlow; uniform float uTime, uMurk, uDay; uniform vec3 uSun, uSunColour, uSky, uHorizon; ${RIPPLES}
+    fragmentShader: `varying vec3 vAt; varying float vBank; uniform vec2 uFlow; uniform float uTime, uMurk, uDay; uniform vec3 uSun, uSunColour, uSky, uHorizon; uniform sampler2D uMirror; uniform mat4 uMirrorMat; uniform float uMirrorAt; ${RIPPLES}
       #include <fog_pars_fragment>
       void main() {
         vec3 eye = cameraPosition - vAt; float far = length(eye); eye /= far;
@@ -158,6 +159,13 @@ function surfaceMaterial(body: Body) {
         float mirror = 0.025 + 0.975 * pow(1.0 - max(dot(n, eye), 0.0), 5.0);
         vec3 r = reflect(-eye, n);
         vec3 sky = mix(uHorizon, uSky, smoothstep(0.0, 0.55, abs(r.y)));
+        if (abs(vAt.y - uMirrorAt) < 0.02) { // the world upside down, broken up by the ripples: long smears towards the viewer
+          vec4 at = uMirrorMat * vec4(vAt, 1.0);
+          vec2 uv = at.xy / at.w * 0.5 + 0.5, shake = s * vec2(0.35, 0.9) * mix(1.0, 1.6, smoothstep(4.0, 34.0, far));
+          vec3 seen = vec3(0.0);
+          for (int i = 0; i < 3; i++) seen += min(texture2D(uMirror, clamp(uv + shake * (0.6 + 0.4 * float(i)) + vec2(0.0, 0.004 * float(i - 1)), 0.002, 0.998)).rgb, vec3(6.0));
+          sky = mix(sky * min(1.0, uDay + 0.35), seen / 3.0, 0.78);
+        }
         vec3 glint = uSunColour * (pow(max(dot(r, uSun), 0.0), 420.0) * 9.0 + pow(max(dot(r, uSun), 0.0), 60.0) * 0.22);
         vec3 body = vec3(0.022, 0.070, 0.078) * (0.15 + 0.85 * uDay);
         float murk = mix(uMurk, 0.86, smoothstep(6.0, 40.0, far) * step(0.2, uMurk));
@@ -171,7 +179,7 @@ function surfaceMaterial(body: Body) {
         #include <fog_fragment>
       }`,
   });
-  Object.assign(m.uniforms, sceneLight, { uTime: windTime });
+  Object.assign(m.uniforms, sceneLight, mirrorUniforms, { uTime: windTime });
   return m;
 }
 
@@ -373,8 +381,9 @@ export function buildWater(bodies: Body[], marks: Landmarks, mats: Materials, di
       g.setAttribute('aBank', new THREE.BufferAttribute(d, 1));
       const mesh = keep(new THREE.Mesh(g, surfaceMaterial(b)));
       mesh.renderOrder = 2;
+      mesh.userData.unmirrored = true;
     }
-    if (b.steps) keep(fishes(b, 18));
+    if (b.steps) keep(fishes(b, 18)).userData.unmirrored = true;
   }
 
   const spray: Parameters<typeof mist>[0] = [];
@@ -418,8 +427,7 @@ export function buildWater(bodies: Body[], marks: Landmarks, mats: Materials, di
 
 /** Bare rock: the stone texture laid on from three sides, darker and mossy where water runs and moss holds. */
 function rockMaterial(mats: Materials) {
-  const m = mats.surface('concrete', { tint: 0xffffff, roughness: 0.96 }).clone();
-  m.normalMap = null;
+  const m = smooth(mats.surface('concrete', { tint: 0xffffff, roughness: 0.96 }).clone());
   m.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader.replace('void main() {', 'varying vec3 vP, vNw;\nvoid main() {\nvP = position; vNw = normal;');
     shader.fragmentShader = shader.fragmentShader.replace('void main() {', `varying vec3 vP, vNw; ${RIPPLES}

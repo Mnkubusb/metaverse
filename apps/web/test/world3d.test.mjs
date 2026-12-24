@@ -12,7 +12,7 @@ const root = path.join(here, "..", "..", "..");
 const lib = path.join(here, "..", "lib");
 const outDir = mkdtempSync(path.join(tmpdir(), "world3d-test-"));
 const entry = path.join(outDir, "entry.ts"), out = path.join(outDir, "world3d.mjs");
-const PURE = ["plan", "mask", "flow", "sdf", "branches", "temple", "walkers", "landmarks", "water", "foliage", "stonework", "lanterns", "light", "materials", "clouds", "post"];
+const PURE = ["plan", "mask", "flow", "sdf", "branches", "temple", "walkers", "landmarks", "water", "foliage", "stonework", "lanterns", "light", "materials", "clouds", "post", "geometry", "facade", "buildings", "vehicles", "models", "street", "lamps", "grade", "mirror"];
 let passed = 0, failed = 0;
 function check(name, fn) {
   try { fn(); passed++; console.log(`ok ${name}`); }
@@ -382,6 +382,19 @@ check("trees: grown ones are whole, stand on the ground and stay light enough to
     assert.ok(tris(t.wood) + tris(t.leaves) < 1500, `${tris(t.wood)} + ${tris(t.leaves)}`);
   }
 });
+check("trees: the trunk has no gaps where its pieces meet", () => {
+  for (const seed of [3, 8, 12]) {
+    const wood = m.treeModel(seed, 2.5, 1.05).wood, mesh = new m.THREE.Mesh(wood, new m.THREE.MeshBasicMaterial()), p = wood.attributes.position;
+    for (let y = 0.05; y < 0.75; y += 0.004) {
+      let x = 0, z = 0, n = 0; // middle of the trunk about this height
+      for (let i = 0; i < p.count; i++) if (Math.abs(p.getY(i) - y) < 0.12 && Math.hypot(p.getX(i), p.getZ(i)) < 0.3) { x += p.getX(i); z += p.getZ(i); n++; }
+      for (const a of [0, 0.8, 1.6, 2.4, 3.2, 4, 4.8, 5.6]) {
+        const from = new m.THREE.Vector3(x / n + Math.cos(a) * 3, y, z / n + Math.sin(a) * 3), ray = new m.THREE.Raycaster(from, new m.THREE.Vector3(-Math.cos(a), 0, -Math.sin(a)));
+        assert.ok(ray.intersectObject(mesh).length > 0, `tree ${seed}: daylight through the trunk at ${y.toFixed(3)}`);
+      }
+    }
+  }
+});
 check("ivy: hangs on the outside of the wall, below the roof, clear of the door", () => {
   let some = 0;
   for (let seed = 0; seed < 40; seed++) {
@@ -455,7 +468,7 @@ check("temple: nothing is built on the floor where people walk up to its door", 
 
 /** Stands in for the renderer: remembers what it was asked, draws nothing. */
 const stub = (w = 400, h = 200) => ({ w, h, target: null, autoClear: true, shadowMap: { autoUpdate: true }, drawn: 0, getDrawingBufferSize(v) { return v.set(this.w, this.h); }, setRenderTarget(t) { this.target = t; }, render() { this.drawn++; if (this.drawn === this.failAt) throw new Error("lost"); } });
-const film = (r) => { const f = new m.FilmPipeline(r), cam = new m.THREE.PerspectiveCamera(); return { f, go: (plan) => f.render(new m.THREE.Scene(), cam, plan, { time: 0, sun: new m.THREE.Vector2(), beams: 1, beamTint: new m.THREE.Color(), warm: 1, bloom: 1 }) }; };
+const film = (r) => { const f = new m.FilmPipeline(r), cam = new m.THREE.PerspectiveCamera(); return { f, go: (plan) => f.render(new m.THREE.Scene(), cam, plan, { time: 0, sun: new m.THREE.Vector2(), beams: 1, beamTint: new m.THREE.Color(), grade: m.gradeFor(12), bloom: 1 }) }; };
 check("film pipeline: buffers are kept while nothing changes, replaced and freed when the size or antialiasing does", () => {
   const r = stub(), { f } = film(r), plan = m.effectPlan(day), a = f.target(plan);
   let freed = 0;
@@ -484,6 +497,321 @@ check("film pipeline: released (a room, a slow machine) it frees everything and 
   f.release(); f.release();
   assert.equal(freed, 2);
   go(plan); f.dispose(); f.dispose();
+});
+
+// ------------------------------------------------------------ PBR materials
+const texDir = path.join(root, "apps/web/public/world3d/tex");
+/** Materials whose picture downloads are answered by hand. */
+const slowMats = () => { const asked = []; return { asked, mats: new m.Materials(1, (url, ok, bad) => asked.push({ url, ok, bad })) }; };
+check("pbr: every surface texture the world names has its colour, relief and packed shading/shine/height maps", () => {
+  const names = new Set(["concrete", "rooftiles"]);
+  for (const f of readdirSync(path.join(lib, "world3d"))) for (const [, n] of readFileSync(path.join(lib, "world3d", f), "utf8").matchAll(/(?:surface\(|tex: |roofTex: )'(\w+)'/g)) names.add(n);
+  assert.ok(names.size >= 12, `${names.size}`);
+  const have = new Set(readdirSync(texDir));
+  for (const n of names) for (const kind of ["", "-n", "-orm"]) assert.ok(have.has(`${n}${kind}.jpg`), `${n}${kind}.jpg`);
+});
+check("pbr: a surface shines and shades by its map, at the average shine it was asked for", () => {
+  const { mats } = slowMats(), s = mats.surface("wood", { roughness: 0.45 });
+  assert.ok(s.roughnessMap && s.roughnessMap === s.aoMap);
+  assert.equal(s.metalnessMap, null);
+  assert.notEqual(s.roughnessMap.colorSpace, m.THREE.SRGBColorSpace);
+  assert.ok(Math.abs(s.roughness * m.ORM_MEAN - 0.45) < 1e-6, `${s.roughness}`);
+});
+check("pbr: a map still on its way, or lost, looks like plain matt stone, not a black mirror", () => {
+  const { asked, mats } = slowMats(), s = mats.surface("paving"), px = (t) => [...t.image.data];
+  assert.deepEqual(px(s.normalMap).slice(0, 3), [128, 128, 255]);
+  assert.equal(px(s.aoMap)[0], 255);
+  assert.ok(Math.abs(px(s.aoMap)[1] / 255 - m.ORM_MEAN) < 0.01);
+  assert.ok(px(s.map)[0] > 60);
+  const orm = asked.find((a) => a.url.endsWith("paving-orm.jpg")), before = s.aoMap.image;
+  orm.bad(new Error("offline"));
+  assert.equal(s.aoMap.image, before);
+  const col = asked.find((a) => a.url.endsWith("paving.jpg")), v = s.map.version, pic = { width: 4, height: 4 };
+  let freed = 0; s.map.addEventListener("dispose", () => freed++);
+  col.ok(pic);
+  assert.ok(s.map.image === pic && s.map.version > v && freed === 1); // (freed, as the card's copy has the stand-in's size)
+});
+check("pbr: a picture that arrives after the world is gone is dropped", () => {
+  const { asked, mats } = slowMats(), s = mats.surface("wood"), v = s.map.version;
+  mats.dispose();
+  asked[0].ok({ width: 4, height: 4 });
+  assert.equal(s.map.version, v);
+});
+check("pbr: surfaces that differ in any way are different materials, equal ones are one", () => {
+  const { mats } = slowMats();
+  assert.notEqual(mats.surface("plaster", { normalScale: 0.5 }), mats.surface("plaster", { normalScale: 1 }));
+  assert.notEqual(mats.surface("plaster", { metalness: 0.5 }), mats.surface("plaster"));
+  assert.equal(mats.surface("plaster", { tint: 5 }), mats.surface("plaster", { tint: 5 }));
+});
+check("pbr: a smoothed copy loses all the detail maps, and keeps the shine asked for", () => {
+  const { mats } = slowMats(), s = m.smooth(mats.surface("concrete", { roughness: 0.6 }).clone());
+  assert.deepEqual([s.normalMap, s.roughnessMap, s.aoMap], [null, null, null]);
+  assert.ok(Math.abs(s.roughness - 0.6) < 1e-6);
+  for (const f of readdirSync(path.join(lib, "world3d"))) if (f !== "materials.ts") assert.ok(!/normalMap = null/.test(readFileSync(path.join(lib, "world3d", f), "utf8")), f);
+});
+check("pbr: vehicle paint is lacquered", () => {
+  const { mats } = slowMats(), p = mats.paint(0xff0000);
+  assert.ok(p.isMeshPhysicalMaterial && p.clearcoat === 1 && p.clearcoatRoughness < 0.15);
+  assert.equal(mats.paint(0xff0000), p);
+});
+
+// ------------------------------------------------------------ procedural buildings
+const area = (b, keep = () => true) => { // of a builder's triangles
+  let sum = 0;
+  for (let i = 0; i < b.pos.length; i += 9) {
+    const [a, c, d] = [0, 3, 6].map((o) => new m.THREE.Vector3(...b.pos.slice(i + o, i + o + 3)));
+    if (keep(a, c, d, b.nor.slice(i, i + 3))) sum += c.clone().sub(a).cross(d.clone().sub(a)).length() / 2;
+  }
+  return sum;
+};
+const sound = (b, what = "") => { for (const l of [b.pos, b.nor, b.uv]) assert.ok(l.every(Number.isFinite), `${what} has a broken number`); };
+const ccw = (r) => r.slice().reverse(); // outlines run with walls facing out
+const front = (a, b, c, n) => n[2] > 0.99 && Math.abs(a.z - 8) < 1e-6 && Math.abs(b.z - 8) < 1e-6;
+const facade = (over = {}) => m.buildFacade(ccw(box(0, 0, 12, 8)), [], { floors: 2, house: false, seed: 3, opening: null, ...over });
+check("facade: the wall is whole apart from its windows: no gaps, nothing twice", () => {
+  const f = facade(), H = m.PLINTH + 2 * m.STOREY, holes = f.openings.filter((o) => Math.abs(o.nz - 1) < 1e-6).reduce((a, o) => a + o.w * o.h, 0);
+  assert.ok(holes > 1);
+  assert.ok(Math.abs(area(f.walls, front) + holes - 12 * (H - m.PLINTH)) < 1e-3, `${area(f.walls, front)} + ${holes}`);
+});
+check("facade: window glass sits back in the wall and fills its opening; the sides of the recess close it", () => {
+  const f = facade(), set = area(f.glass), want = f.openings.reduce((a, o) => a + o.w * o.h, 0);
+  assert.ok(Math.abs(set - want) < 1e-3);
+  for (let i = 0; i < f.glass.pos.length; i += 3) { const [x, , z] = f.glass.pos.slice(i, i + 3); assert.ok(x > 0.05 && x < 11.95 && z > 0.05 && z < 7.95, "glass is not recessed"); }
+  const sides = f.openings.reduce((a, o) => a + 2 * (o.w + o.h) * o.depth, 0);
+  assert.ok(Math.abs(area(f.reveals) - sides) < 1e-3);
+});
+check("facade: the doorway stays clear of windows, wall and pipes", () => {
+  const opening = { x0: 5, x1: 7, z0: 7.5, z1: 8.5 }, f = facade({ opening });
+  for (const o of f.openings) if (o.y < 1.5 && Math.abs(o.nz - 1) < 1e-6) assert.ok(o.x + o.w / 2 < 5 || o.x - o.w / 2 > 7, "window over the door");
+  for (const [name, b] of Object.entries(f)) {
+    if (!b.pos) continue;
+    for (let i = 0; i < b.pos.length; i += 9) {
+      const c = [0, 1, 2].map((k) => (b.pos[i + k] + b.pos[i + 3 + k] + b.pos[i + 6 + k]) / 3);
+      assert.ok(!(c[0] > 5.02 && c[0] < 6.98 && c[1] < 1.45 && c[2] > 7.7), `${name} in the doorway`);
+    }
+  }
+});
+check("facade: a house's own door isn't painted over a window", () => {
+  const at = { x: 5.25, z: 8 }, near = (f) => f.openings.filter((o) => o.y < 1 && Math.hypot(o.x - 5.25, o.z - 8) < 0.24 + o.w / 2);
+  assert.ok(near(facade({ house: true })).length > 0);
+  const f = facade({ house: true, clear: at });
+  assert.equal(near(f).length, 0);
+  assert.ok(f.openings.some((o) => o.y > 1.4 && Math.abs(o.x - 5.25) < 0.1), "the floor above keeps its window");
+});
+check("facade: nothing sticks out into the way of people walking past", () => {
+  for (const house of [true, false]) for (let seed = 0; seed < 12; seed++) {
+    const f = facade({ house, seed, floors: 3 });
+    for (const [name, b] of Object.entries(f)) if (b.pos) for (let i = 0; i < b.pos.length; i += 3) {
+      const [x, y, z] = b.pos.slice(i, i + 3), out = Math.max(-x, x - 12, -z, z - 8);
+      assert.ok(out < (y < 1.2 ? 0.1 : 0.42), `${name} sticks out ${out.toFixed(2)} at height ${y.toFixed(2)}`);
+    }
+  }
+});
+check("facade: odd outlines (tiny walls, a courtyard, a sliver, one floor) come out sound", () => {
+  const odd = [ccw(box(0, 0, 0.3, 0.3)), ccw([[0, 0], [9, 0], [9, 0.0005], [9, 6], [4, 6], [0, 2]]), ccw(box(0, 0, 0.2, 9))];
+  for (const ring of odd) for (const [n, b] of Object.entries(m.buildFacade(ring, [], { floors: 1, house: false, seed: 1, opening: null }))) if (b.pos) sound(b, n);
+  const yard = m.buildFacade(ccw(box(0, 0, 20, 20)), [box(6, 6, 14, 14)], { floors: 1, house: false, seed: 1, opening: null });
+  assert.ok(yard.openings.some((o) => o.x > 5 && o.x < 15 && o.z > 5 && o.z < 15), "the courtyard has windows");
+});
+check("facade: the same building every time, and different houses differ", () => {
+  assert.deepEqual(facade().trim.pos, facade().trim.pos);
+  assert.notDeepEqual(facade({ house: true, seed: 1 }).openings.map((o) => o.cell), facade({ house: true, seed: 2 }).openings.map((o) => o.cell));
+});
+check("facade: at night some windows are lit and some dark", () => {
+  const cells = facade({ floors: 3 }).openings.map((o) => o.cell), lit = cells.filter((c) => m.LIT_CELLS.includes(c)).length / cells.length;
+  assert.ok(lit > 0.25 && lit < 0.85, `${lit}`);
+});
+check("facade: the whole campus stays light enough to draw", () => {
+  const { mats } = slowMats(), s = scene("gec-bilaspur-campus");
+  let tris = 0;
+  for (const f of s.features) if (f.k === "building") m.buildBuilding(f, mats, undefined)?.group.traverse((o) => { if (o.geometry) tris += o.geometry.attributes.position.count / 3; });
+  assert.ok(tris > 20000 && tris < 260000, `${tris}`);
+});
+check("hip roof: covers a four-cornered house, slopes up from the eaves, every face to the sky", () => {
+  const b = new m.MeshBuilder(), under = new m.MeshBuilder();
+  assert.equal(m.hipRoof(b, under, ccw(box(0, 0, 8, 5)), 3, 0.3), true);
+  sound(b);
+  const flat = area(b, () => true), ys = b.pos.filter((_, i) => i % 3 === 1);
+  assert.ok(flat > 8 * 5 && Math.min(...ys) >= 2.9 && Math.max(...ys) > 3.5 && Math.max(...ys) < 5);
+  for (let i = 1; i < b.nor.length; i += 3) assert.ok(b.nor[i] > 0.3);
+});
+check("hip roof: other shapes keep a flat one", () => {
+  for (const ring of [box(0, 0, 8, 5).slice(0, 3), [[0, 0], [8, 0], [8, 5], [4, 5], [4, 2], [0, 2]], [[0, 0], [8, 0], [2, 2], [0, 8]], [[0, 0], [8, 0], [8, 0.2], [0, 0.2]]]) {
+    const b = new m.MeshBuilder();
+    assert.equal(m.hipRoof(b, b, m.signedArea(ring) > 0 ? ccw(ring) : ring, 3, 0.3), false);
+    assert.ok(b.empty);
+  }
+});
+check("shapes: a bevelled box is closed, faces outwards and keeps its size, also when the bevel is too big", () => {
+  for (const bevel of [0.05, 9]) {
+    const b = new m.MeshBuilder(); b.bevelBox(0, 0, 0, 2, 1, 1, bevel);
+    sound(b);
+    let volume = 0;
+    const v = (i) => new m.THREE.Vector3(...b.pos.slice(i, i + 3)), mid = new m.THREE.Vector3(1, 0.5, 0.5);
+    for (let i = 0; i < b.pos.length; i += 9) {
+      const [p, q, r] = [v(i), v(i + 3), v(i + 6)];
+      volume += p.clone().cross(q).dot(r) / 6;
+      assert.ok(p.clone().sub(mid).dot(new m.THREE.Vector3(...b.nor.slice(i, i + 3))) > 0);
+      for (const k of [p, q, r]) assert.ok(k.x >= -1e-9 && k.x <= 2 + 1e-9 && k.y >= -1e-9 && k.y <= 1 + 1e-9);
+    }
+    assert.ok(volume > 0.9 * (bevel < 1 ? 2 : 0.5) && volume <= 2 + 1e-9, `${volume}`);
+  }
+});
+
+// ------------------------------------------------------------ vehicles and street furniture
+check("motorcycle: stands on its wheels, keeps to its tile, light enough to park by the dozen", () => {
+  const parts = Object.values(m.bikeGeometry()), all = new m.THREE.Box3();
+  let tris = 0;
+  for (const g of parts) { assert.ok(finite(g)); g.computeBoundingBox(); all.union(g.boundingBox); tris += (g.index?.count ?? g.attributes.position.count) / 3; }
+  assert.ok(Math.abs(all.min.y) < 0.03 && all.max.y < 0.95 && all.max.y > 0.6, `${all.min.y}..${all.max.y}`);
+  assert.ok(all.min.x > -0.62 && all.max.x < 0.62 && all.max.z < 0.25);
+  assert.ok(tris > 700 && tris < 6000, `${tris}`);
+});
+check("motorcycles are drawn together, whatever their colour", () => {
+  const { mats } = slowMats(), spots = Array.from({ length: 15 }, (_, i) => ({ x: i, z: 2, turn: 0, colour: [0xff0000, 0x00ff00][i % 2] })), g = m.buildBikes(spots, mats);
+  let draws = 0;
+  g.traverse((o) => { if (o.isMesh) { draws++; assert.ok(o.isInstancedMesh && o.count === 15 && o.boundingSphere); } });
+  assert.ok(draws <= 6, `${draws}`);
+  assert.equal(m.buildBikes([], mats), null);
+});
+check("still models are drawn together, each where it stood; painted ones in their colour", () => {
+  const { THREE } = m, part = new THREE.Group(), paintable = new THREE.Mesh(new THREE.BoxGeometry(), Object.assign(new THREE.MeshStandardMaterial(), { name: "Blue" })), tyre = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial());
+  tyre.position.set(0, 2, 0); part.add(paintable, tyre); part.updateMatrixWorld(true);
+  const at = [0, 5].map((x) => new THREE.Matrix4().makeTranslation(x, 0, 1)), { mats } = slowMats();
+  const g = m.instanceModel(part, at, (mat) => (mat.name === "Blue" ? mats.paint(0x123456) : mat)), got = [];
+  g.traverse((o) => { if (o.isInstancedMesh) got.push(o); });
+  assert.equal(got.length, 2);
+  assert.equal(got[0].material.color.getHex(), 0x123456);
+  const m4 = new THREE.Matrix4(); got[1].getMatrixAt(1, m4);
+  assert.deepEqual(new THREE.Vector3().setFromMatrixPosition(m4).toArray(), [5, 2, 1]);
+  const ray = new THREE.Raycaster(new THREE.Vector3(5, 0, 9), new THREE.Vector3(0, 0, -1)); // the camera still bumps into them
+  g.updateMatrixWorld(true);
+  assert.ok(ray.intersectObjects([g], true).length > 0);
+});
+check("animals: their skeletons' textures go with them, every time a place is left", () => {
+  const { THREE } = m, animal = new THREE.Group(), freed = [];
+  for (let i = 0; i < 3; i++) { const mesh = new THREE.SkinnedMesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial()), bone = new THREE.Bone(); mesh.add(bone); mesh.bind(new THREE.Skeleton([bone])); mesh.skeleton.computeBoneTexture(); mesh.skeleton.boneTexture.addEventListener("dispose", () => freed.push(i)); animal.add(mesh); }
+  m.freeSkeletons(animal); m.freeSkeletons(animal);
+  assert.deepEqual(freed, [0, 1, 2]);
+});
+check("street furniture: sound, on the ground, and no wider than the tile it blocks", () => {
+  const made = { lamp: () => { const a = new m.MeshBuilder(), b = new m.MeshBuilder(); m.lampPost(a, b, 0.5, 0.5); return [a, b]; }, bin: () => { const a = new m.MeshBuilder(), b = new m.MeshBuilder(); m.litterBin(a, b, 0.5, 0.5); return [a, b]; }, bench: () => { const a = new m.MeshBuilder(), b = new m.MeshBuilder(); m.bench(a, b, 0.2, 1.8, 0.5); return [a, b]; } };
+  for (const [name, make] of Object.entries(made)) for (const b of make()) {
+    assert.ok(!b.empty, name); sound(b, name);
+    for (let i = 0; i < b.pos.length; i += 3) { const [x, y, z] = b.pos.slice(i, i + 3); assert.ok(y > -0.01 && (y > 1.2 || (x > 0 && x < 2 && z > 0 && z < 1)), `${name} ${x},${y},${z}`); }
+  }
+});
+check("gate: the way through is open between the pillars", () => {
+  const body = new m.MeshBuilder(), trim = new m.MeshBuilder(); m.gateway(body, trim, 0.1, 5.9, 0.5);
+  for (const b of [body, trim]) { sound(b); for (let i = 0; i < b.pos.length; i += 3) { const [x, y] = b.pos.slice(i, i + 2); assert.ok(y > 1.9 || x < 0.75 || x > 5.25, `${x},${y}`); } }
+});
+
+// ------------------------------------------------------------ light after dark
+check("lamps: the nearest ones light up, and a lamp keeps its light until another is clearly nearer", () => {
+  const spots = [[0, 0], [10, 0], [20, 0], [30, 0]];
+  assert.deepEqual(m.nearestLamps(spots, 1, 0, 2, []), [0, 1]);
+  assert.deepEqual(m.nearestLamps(spots, 15.4, 0, 1, [1]), [1]);
+  assert.deepEqual(m.nearestLamps(spots, 19, 0, 1, [1]), [2]);
+  assert.deepEqual(m.nearestLamps(spots, 1, 0, 9, []), [0, 1, 2, 3]);
+  assert.deepEqual(m.nearestLamps([], 1, 0, 3, []), []);
+  assert.deepEqual(m.nearestLamps(spots, 9, 0, 2, [1, 0]), [1, 0]); // no swapping between lights
+});
+check("lamps: a fixed number of lights (shaders are built for it), none by day or indoors, freed at the end", () => {
+  const l = new m.LampLights(), sc = new m.THREE.Scene(); sc.add(l.group);
+  const count = () => { let n = 0; sc.traverseVisible((o) => { if (o.isLight) n++; }); return n; };
+  l.set([[0, 0]], true, true); l.update(0, 0, 1);
+  const n = count();
+  assert.ok(n >= 3 && n <= 5);
+  l.set([[0, 0], [5, 5], [9, 9], [12, 12], [15, 15], [20, 20]], true, true); l.update(0, 0, 1);
+  assert.equal(count(), n);
+  l.set([[0, 0]], false, true); assert.equal(count(), 0);
+  l.set([], true, true); assert.equal(count(), 0);
+  l.dispose();
+});
+check("lamps: moving to another lamp fades, never jumps at full brightness", () => {
+  const l = new m.LampLights(), spots = [[0, 0], [60, 0]];
+  l.set(spots, true, false); for (let i = 0; i < 60; i++) l.update(0, 0, 0.05);
+  const on = () => { const out = []; l.group.traverse((o) => { if (o.isLight) out.push([o.position.x, o.intensity]); }); return out; };
+  const full = Math.max(...on().map((v) => v[1]));
+  assert.ok(full > 0);
+  let last = on();
+  for (let i = 0; i < 80; i++) { l.update(60, 0, 0.05); const now = on(); now.forEach(([x, v], k) => { if (Math.abs(x - last[k][0]) > 0.01) assert.ok(last[k][1] < full * 0.1 && v < full * 0.2, "jumped while lit"); }); last = now; }
+});
+check("at night signs, lamps and windows glow; by day they don't", () => {
+  const { mats } = slowMats(), tex = new m.THREE.Texture(), s = mats.sign(tex), glass = mats.glass(), late = new m.THREE.Texture();
+  mats.setNight(true);
+  assert.ok(s.emissiveIntensity > 0.2 && s.emissiveMap === tex && glass.emissiveIntensity > 0.3 && glass.emissiveMap);
+  assert.ok(mats.sign(late).emissiveIntensity > 0.2); // made after dark
+  mats.setNight(false);
+  assert.equal(s.emissiveIntensity, 0); assert.equal(glass.emissiveIntensity, 0);
+});
+
+// ------------------------------------------------------------ grading, mirror, shadows
+check("grade: moves smoothly through the day, warm at the ends, cool at night, blacks never lifted to grey", () => {
+  let last = null;
+  for (let h = 0; h <= 24; h += 0.05) {
+    const g = m.gradeFor(h), v = [...g.shadows, ...g.highlights, g.saturation, g.contrast];
+    assert.ok(v.every(Number.isFinite) && g.shadows.every((c) => Math.abs(c) < 0.04) && g.saturation > 0.8 && g.saturation < 1.35);
+    if (last) v.forEach((c, i) => assert.ok(Math.abs(c - last[i]) < 0.03, `jump at ${h}`));
+    last = v;
+  }
+  const warm = (h) => m.gradeFor(h).highlights[0] - m.gradeFor(h).highlights[2];
+  assert.ok(warm(17.6) > warm(12) + 0.02 && warm(23) < warm(12));
+  assert.deepEqual(m.gradeFor(0), m.gradeFor(24));
+});
+check("mirror: only for water in view, from above it, at the best quality", () => {
+  assert.equal(m.effectPlan(day).mirror, true);
+  assert.equal(m.effectPlan({ ...day, quality: 1 }).mirror, false);
+  assert.equal(m.effectPlan({ ...day, indoors: true }).mirror, false);
+  const cam = new m.THREE.PerspectiveCamera(50, 1.6, 0.2, 900); cam.position.set(0, 3, 10); cam.lookAt(0, 0, 0); cam.updateMatrixWorld();
+  const bodies = m.waterBodies([{ k: "water", p: box(-5, -5, 5, 5) }], { lanterns: [] }), far = m.waterBodies([{ k: "water", p: box(-5, 400, 5, 410) }], { lanterns: [] });
+  assert.equal(m.mirrorLevel(bodies, cam, 90), bodies[0].level);
+  assert.equal(m.mirrorLevel(far, cam, 90), null);
+  assert.equal(m.mirrorLevel([], cam, 90), null);
+  cam.position.y = -5; cam.updateMatrixWorld();
+  assert.equal(m.mirrorLevel(bodies, cam, 90), null);
+});
+check("mirror: sees the world upside down from under the water, and leaves the renderer as it found it", () => {
+  const cam = new m.THREE.PerspectiveCamera(50, 1.6, 0.2, 900); cam.position.set(2, 3, 10); cam.lookAt(0, 0, 0); cam.updateMatrixWorld();
+  const mir = new m.WaterMirror(), out = m.reflectedCamera(cam, -0.2, new m.THREE.PerspectiveCamera());
+  const p = new m.THREE.Vector3().setFromMatrixPosition(out.matrixWorld);
+  assert.ok(Math.abs(p.y + 3.4) < 1e-6 && Math.abs(p.x - 2) < 1e-6);
+  // a point on the water lands on the same spot of both pictures
+  const w = new m.THREE.Vector3(1, -0.2, 2), a = w.clone().project(cam), b = w.clone().applyMatrix4(out.matrixWorldInverse).applyMatrix4(out.projectionMatrix);
+  assert.ok(Math.abs(a.x - b.x) < 1e-4 && Math.abs(a.y + b.y) < 1e-4, `${a.x},${a.y} ${b.x},${b.y}`);
+  const hidden = new m.THREE.Object3D(), gone = new m.THREE.Object3D(); gone.visible = false;
+  for (const failAt of [0, 1]) {
+    const r = Object.assign(stub(), { failAt, clear() {}, getRenderTarget() { return this.target; }, drawn: 0 });
+    const go = () => mir.render(r, new m.THREE.Scene(), cam, -0.2, [hidden, gone]);
+    if (failAt) assert.throws(go, /lost/); else go();
+    assert.ok(r.target === null && r.shadowMap.autoUpdate && hidden.visible && !gone.visible);
+  }
+  mir.dispose(); mir.dispose();
+});
+check("shadows and the water's mirror take turns, and neither is ever shown before it has been drawn", () => {
+  const seen = [];
+  for (let i = 0; i < 6; i++) seen.push(m.turns(i, { shadowReady: true, mirrorReady: true }));
+  for (const t of seen) assert.ok(t.shadow !== t.mirror);
+  assert.equal(seen.filter((t) => t.shadow).length, 3);
+  for (let i = 0; i < 2; i++) { assert.equal(m.turns(i, { shadowReady: false, mirrorReady: true }).shadow, true); assert.equal(m.turns(i, { shadowReady: true, mirrorReady: false }).mirror, true); }
+});
+check("mirror: a shadow map that is due is still drawn, by the main picture and not the mirror", () => {
+  const cam = new m.THREE.PerspectiveCamera(50, 1.6, 0.2, 900); cam.position.set(0, 3, 9); cam.updateMatrixWorld();
+  let during; const r = Object.assign(stub(), { render() { during = this.shadowMap.needsUpdate; } });
+  r.shadowMap = { autoUpdate: false, needsUpdate: true };
+  const mir = new m.WaterMirror(); mir.render(r, new m.THREE.Scene(), cam, -0.2, []);
+  assert.equal(during, false); assert.equal(r.shadowMap.needsUpdate, true); assert.equal(r.shadowMap.autoUpdate, false);
+  assert.equal(mir.ready(-0.2), true); assert.equal(mir.ready(-0.6), false);
+  mir.off(); assert.equal(mir.ready(-0.2), false);
+});
+check("sky light: redone when the sun has moved or night falls, not every time it is asked", () => {
+  const V = m.THREE.Vector3, a = { sun: new V(0, 1, 0), night: false, indoors: false };
+  assert.equal(m.skyChanged(null, a), true);
+  assert.equal(m.skyChanged(a, { ...a, sun: new V(0.005, 1, 0).normalize() }), false);
+  assert.equal(m.skyChanged(a, { ...a, sun: new V(0.2, 1, 0).normalize() }), true);
+  assert.equal(m.skyChanged(a, { ...a, night: true }), true);
+  assert.equal(m.skyChanged(a, { ...a, indoors: true }), true);
+  assert.equal(m.skyChanged({ ...a, indoors: true }, { sun: new V(1, 0, 0), night: true, indoors: true }), false);
 });
 
 console.log(`${passed} checks passed${failed ? `, ${failed} FAILED` : ""}`);

@@ -4,13 +4,14 @@ import { FlatBuilder, MeshBuilder, Pt, hash2, noise2 } from './geometry';
 import { Materials } from './materials';
 import type { SceneData, SceneProp } from './types';
 import { hasModel, placeModels, type ModelProp } from './models';
-import { makeBike } from './vehicles';
+import { ParkedBike, buildBikes } from './vehicles';
+import { bench, gateway, lampPost, litterBin } from './street';
 import { BLOSSOMS, Shedding, fallingPetals, blossomTexture, ivyGeometry, leafTexture, leafyMaterial, releaseFoliageTextures, treeModel, windTime } from './foliage';
 import { buildFlag, buildLanterns } from './lanterns';
 import { landmarksFor } from './landmarks';
 import { GroundMask, groundMask } from './mask';
 import { buildBellArch, buildMarigolds, buildStatue, buildTemple } from './stonework';
-import { buildWater, groundOpening, levelAt, waterBodies, withOpening } from './water';
+import { type Body, buildWater, groundOpening, levelAt, waterBodies, withOpening } from './water';
 import { spansOver } from './flow';
 
 const EXT = 44;          // woodland continues this many tiles past the map edge
@@ -27,6 +28,10 @@ export interface BuiltWorld {
   blockers?: THREE.Object3D[];
   /** pools of lamplight on the ground, shown after dark */
   lampGlow?: THREE.Object3D;
+  /** where the heads of the street lamps are */
+  lamps?: Pt[];
+  /** pools and rivers, and those of their parts that must not show in their own reflection */
+  water?: { bodies: Body[]; unseen: THREE.Object3D[] };
   /** the trees, by clump: hidden when wholly beyond the fog, where they'd only cost triangles */
   groves?: Grove[];
   /** what covers the ground, for the grass */
@@ -158,7 +163,8 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
 
   // ---------------------------------------------------------------- props
   const metal = new MeshBuilder(), lampHeads = new MeshBuilder(), wood = new MeshBuilder();
-  const hedge = new MeshBuilder(), binGreen = new MeshBuilder(), gate = new MeshBuilder();
+  const hedge = new MeshBuilder(), binGreen = new MeshBuilder(), gate = new MeshBuilder(), gateTrim = new MeshBuilder();
+  const bikes: ParkedBike[] = [];
   const canopyBlue = new MeshBuilder(), canopyRed = new MeshBuilder();
   const sprites: SceneProp[] = [];
   const modelProps: ModelProp[] = [];
@@ -182,36 +188,26 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
       for (let dx = 0; dx < bw; dx++) for (let dy = 0; dy < bh; dy++) mark(forest, W, H, pr.x + dx, pr.y + dy, 1);
     } else if (k === 'lamp' || k === 'lamp-post') {
       const x = pr.x + 0.5, z = pr.y + 1.5;
-      metal.box(x - 0.035, 0, z - 0.035, x + 0.035, 2.0, z + 0.035);
-      metal.box(x - 0.07, 0, z - 0.07, x + 0.07, 0.12, z + 0.07);
-      metal.box(x - 0.03, 1.96, z - 0.03, x + 0.03, 2.0, z + 0.42);
-      lampHeads.box(x - 0.07, 1.9, z + 0.3, x + 0.07, 1.95, z + 0.5);
+      lampPost(metal, lampHeads, x, z);
       lampSpots.push([x, z + 0.4]);
     } else if (k === 'bench' || k === 'platform-bench' || k === 'bench-long') {
-      const x0 = pr.x + 0.2, x1 = pr.x + pr.w - 0.2, z = pr.y + pr.h - 0.5;
-      for (let s = 0; s < 3; s++) wood.box(x0, 0.25, z - 0.2 + s * 0.13, x1, 0.28, z - 0.09 + s * 0.13, 1.5);
-      for (let s = 0; s < 2; s++) wood.box(x0, 0.36 + s * 0.13, z - 0.27, x1, 0.46 + s * 0.13, z - 0.24, 1.5);
-      for (const lx of [x0 + 0.12, x1 - 0.12]) {
-        metal.box(lx - 0.025, 0, z - 0.26, lx + 0.025, 0.6, z - 0.22);
-        metal.box(lx - 0.025, 0, z + 0.12, lx + 0.025, 0.25, z + 0.16);
-        metal.box(lx - 0.025, 0.22, z - 0.26, lx + 0.025, 0.25, z + 0.16);
-      }
+      bench(wood, metal, pr.x + 0.2, pr.x + pr.w - 0.2, pr.y + pr.h - 0.5);
     } else if (hasModel(k)) {
       modelProps.push({ key: k, x: pr.x, y: pr.y, w: pr.w, h: pr.h, seed: Math.abs(seed), level: levelAt(bodies, pr.x + pr.w / 2, pr.y + pr.h / 2) });
     } else if (k === 'bike' || k.startsWith('scooter')) {
       const colour = k === 'scooter-red' ? 0xb73a34 : k === 'scooter-blue' ? 0x2f5fa8 : [0x1d1f22, 0x7b1e1e, 0x23405e][Math.floor(hash2(seed, 5) * 3)]!;
-      group.add(makeBike(mats, colour, pr.x + 0.5, pr.y + 0.5, (hash2(seed, 6) - 0.5) * 0.3));
+      bikes.push({ x: pr.x + 0.5, z: pr.y + 0.5, turn: (hash2(seed, 6) - 0.5) * 0.3, colour });
     } else if (k === 'bin') {
-      binGreen.box(pr.x + 0.32, 0, pr.y + 0.4, pr.x + 0.68, 0.42, pr.y + 0.76);
+      litterBin(binGreen, metal, pr.x + 0.5, pr.y + 0.58);
     } else if (k === 'hedge') {
       hedge.box(pr.x + 0.04, 0, pr.y + 0.1, pr.x + 0.96, 0.42, pr.y + 0.9, 1.2);
     } else if (k.startsWith('gate-arch')) {
       const x0 = pr.x + 0.1, x1 = pr.x + pr.w - 0.1, z = pr.y + pr.h - 0.5;
-      for (const px of [x0, x1 - 0.45]) gate.box(px, 0, z - 0.22, px + 0.45, 2.35, z + 0.22, 2);
-      gate.box(x0 - 0.1, 2.0, z - 0.26, x1 + 0.1, 2.62, z + 0.26, 2);
+      gateway(gate, gateTrim, x0, x1, z);
       boards.push({ text: pr.t ?? '', x: (x0 + x1) / 2, z: z + 0.27, w: x1 - x0 - 0.7, h: 0.5, y: 2.31, bg: '#8c3430' });
     } else if (k === 'gate-pillar') {
-      gate.box(pr.x + 0.25, 0, pr.y + 1.25, pr.x + 0.75, 1.5, pr.y + 1.75, 2);
+      gate.bevelBox(pr.x + 0.25, 0, pr.y + 1.25, pr.x + 0.75, 1.42, pr.y + 1.75, 0.03, 2);
+      gateTrim.bevelBox(pr.x + 0.2, 1.42, pr.y + 1.2, pr.x + 0.8, 1.5, pr.y + 1.8, 0.02, 2);
     } else if (k === 'flag') {
       const x = pr.x + 0.5, z = pr.y + 1.5;
       addFlag(new THREE.Vector3(x, 0, z), 0.95, 0.63, { map: flagTexture() }, 1, 3.2);
@@ -322,7 +318,8 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
   addFlat(deck, mats.plain(0x4c70a8, { roughness: 0.7 }));
   addFlat(platformEdge, mats.plain(0xe8c440, { roughness: 0.7, polygonOffset: 1 }));
 
-  buildWater(bodies, sites, mats, disposables).forEach((o) => group.add(o));
+  const wet = buildWater(bodies, sites, mats, disposables);
+  wet.forEach((o) => group.add(o));
 
   const blockers: THREE.Object3D[] = [];
   const addSolid = (b: MeshBuilder, m: THREE.Material, cast = true) => {
@@ -336,15 +333,18 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
   };
   addSolid(raised, mats.surface('concrete', { tint: 0xd4d0c4, roughness: 0.9 }));
   addSolid(bridges, mats.surface('concrete', { tint: 0xcac6ba, roughness: 0.92 }));
-  addSolid(steel, mats.plain(0xb9bec4, { roughness: 0.35, metalness: 0.9 }), false);
+  addSolid(steel, mats.plain(0xb9bec4, { roughness: 0.3, metalness: 1 }), false);
   addSolid(fenceWood, mats.surface('wood', { tint: 0xc9a27a, roughness: 0.9 }));
-  addSolid(metal, mats.plain(0x2b3a34, { roughness: 0.5, metalness: 0.6 }));
+  addSolid(metal, mats.plain(0x2b3a34, { roughness: 0.42, metalness: 0.75 }));
   addSolid(lampHeads, mats.lampHead(), false);
   addSolid(wood, mats.surface('wood', { tint: 0xe0b98c, roughness: 0.75 }));
   addSolid(hedge, mats.surface('lawn', { tint: 0x9fc48a, roughness: 1 }));
   addSolid(binGreen, mats.plain(0x2f6b4a, { roughness: 0.6 }));
   addSolid(gate, mats.surface('plaster', { tint: 0xb4514a, roughness: 0.85 }));
   if (!gate.empty) blockers.push(group.children[group.children.length - 1]!);
+  addSolid(gateTrim, mats.surface('concrete', { tint: 0xf0e6d2, roughness: 0.85 }));
+  const parked = buildBikes(bikes, mats);
+  if (parked) group.add(parked);
   for (const [b, colour] of [[canopyBlue, 0x4e78a8], [canopyRed, 0xb04a3c]] as const) {
     if (b.empty) continue;
     const m = new THREE.MeshStandardMaterial({ color: colour, roughness: 0.5, metalness: 0.3, transparent: true, opacity: 0.42, depthWrite: false });
@@ -358,12 +358,12 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
   // painted boards and the flag
   for (const bd of boards) {
     const tex = signTexture(bd.text, bd.w / bd.h, bd.bg);
-    const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.65, side: THREE.DoubleSide });
+    const mat = mats.sign(tex);
     const mesh = new THREE.Mesh(new THREE.PlaneGeometry(bd.w, bd.h), mat);
     mesh.position.set(bd.x, bd.y, bd.z);
     mesh.castShadow = true;
     group.add(mesh);
-    disposables.push(mesh.geometry, mat);
+    disposables.push(mesh.geometry);
   }
 
   // everything without a 3D model yet stands up as a painted cut-out
@@ -413,8 +413,8 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
     c.width = c.height = 128;
     const g2 = c.getContext('2d')!;
     const grad = g2.createRadialGradient(64, 64, 2, 64, 64, 64);
-    grad.addColorStop(0, 'rgba(255,214,150,0.85)');
-    grad.addColorStop(0.35, 'rgba(255,200,130,0.4)');
+    grad.addColorStop(0, 'rgba(255,214,150,0.5)');
+    grad.addColorStop(0.35, 'rgba(255,200,130,0.22)');
     grad.addColorStop(1, 'rgba(255,190,120,0)');
     g2.fillStyle = grad;
     g2.fillRect(0, 0, 128, 128);
@@ -428,7 +428,7 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
     disposables.push(geo, tex, m);
   }
 
-  const models = placeModels(modelProps, group, blockers);
+  const models = placeModels(modelProps, group, blockers, mats);
 
   let lastT = 0;
   return {
@@ -437,6 +437,8 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
     blockers,
     lampGlow,
     groves: woods.groves,
+    lamps: lampSpots,
+    water: { bodies, unseen: wet.filter((o) => o.userData.unmirrored) },
     mask: groundMask(scene),
     petals,
     night(on: boolean) { lanterns?.night(on); },

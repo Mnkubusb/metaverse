@@ -65,7 +65,10 @@ function stonePictures(kind: Kind) {
 
 export function releaseStonework() { for (const s of made.values()) { s.map.dispose(); s.normalMap.dispose(); s.roughnessMap.dispose(); } }
 
-const stone = (kind: Kind, tint: number) => new THREE.MeshStandardMaterial({ ...stonePictures(kind), color: tint, roughness: 1, metalness: 0 });
+const stone = (kind: Kind, tint: number, relief = true) => {
+  const { normalMap, ...flat } = stonePictures(kind);
+  return new THREE.MeshStandardMaterial({ ...flat, ...(relief ? { normalMap } : {}), color: tint, roughness: 1, metalness: 0 });
+};
 
 // ------------------------------------------------------------------ parts
 
@@ -203,8 +206,7 @@ export function buildStatue(x: number, z: number, disposables: { dispose(): void
   g.setAttribute('normal', new THREE.BufferAttribute(mesh.normal, 3));
   g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
   g.setIndex(new THREE.BufferAttribute(mesh.index, 1));
-  const marble = stone('marble', 0xffffff), base = stone('carved', 0xe2c4a0);
-  marble.normalMap = null;
+  const marble = stone('marble', 0xffffff, false), base = stone('carved', 0xe2c4a0);
   disposables.push(marble, base);
   const group = new THREE.Group(), figure = new THREE.Mesh(g, marble), ped = new MeshBuilder();
   ped.box(-0.75, 0, -0.45, 0.75, 0.16, 0.45, 2); ped.box(-0.62, 0.16, -0.38, 0.62, 0.9, 0.38, 2); ped.box(-0.7, 0.9, -0.43, 0.7, 1.02, 0.43, 2);

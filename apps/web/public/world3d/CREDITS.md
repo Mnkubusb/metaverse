@@ -4,7 +4,8 @@ All CC0 1.0 (public domain); no attribution required, listed for provenance.
 
 - `tex/*.jpg`: PBR texture sets from [ambientCG](https://ambientcg.com) (Grass004, Grass001, Asphalt012,
   PavingStones092, Concrete034, PaintedPlaster017, Plaster003, Bricks059, RoofingTiles013A, Ground037,
-  Gravel022, Bark012, Wood051), resized to 1024 px colour / 512 px normal maps. `asphalt.jpg` is
+  Gravel022, Bark012, Wood051), resized to 1024 px colour / 512 px normal maps. `*-orm.jpg` packs each set's crack shading (red), roughness
+  (green) and height (blue), made by `tools/world3d/bake-textures.mjs`. `asphalt.jpg` is
   Asphalt012 desaturated and flattened.
 - `chars/*.glb`: rigged, animated characters by [Quaternius](https://quaternius.com), downloaded from
   poly.pizza (Casual Character, Hoodie Character, Animated Woman).

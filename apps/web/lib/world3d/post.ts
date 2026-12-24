@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { Grade } from './grade';
 import type { EffectPlan } from './plan';
 
 const VERT = 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }';
@@ -21,6 +22,8 @@ export class FilmPipeline {
   private mats: Record<'ao' | 'blur' | 'down' | 'up' | 'beams' | 'final', THREE.ShaderMaterial>;
   private size = new THREE.Vector2();
   private samples = 0;
+  private tints = [new THREE.Vector3(), new THREE.Vector3()];
+  private tint(i: number, v: [number, number, number]) { return this.tints[i]!.set(...v); }
 
   constructor(private renderer: THREE.WebGLRenderer) {
     const make = (uniforms: Record<string, unknown>, fragmentShader: string, extra: THREE.ShaderMaterialParameters = {}) => new THREE.ShaderMaterial({
@@ -98,10 +101,13 @@ export class FilmPipeline {
           }
           gl_FragColor = vec4(sum / 30.0, 1.0);
         }`),
-      final: make({ tMap: null, tAO: null, tBloom: null, tBeams: null, uAO: 0, uBloom: 0, uBeams: 0, uBeamTint: new THREE.Color(), uTime: 0, uWarm: 0 }, `
-        varying vec2 vUv; uniform sampler2D tMap, tAO, tBloom, tBeams; uniform float uAO, uBloom, uBeams, uTime, uWarm; uniform vec3 uBeamTint; ${NOISE}
+      final: make({ tMap: null, tAO: null, tBloom: null, tBeams: null, uAO: 0, uBloom: 0, uBeams: 0, uBeamTint: new THREE.Color(), uTime: 0, uShadows: new THREE.Vector3(), uHighlights: new THREE.Vector3(), uSaturation: 1, uContrast: 0.3, uVignette: 0.4, uTexel: new THREE.Vector2() }, `
+        varying vec2 vUv; uniform sampler2D tMap, tAO, tBloom, tBeams; uniform float uAO, uBloom, uBeams, uTime, uSaturation, uContrast, uVignette; uniform vec3 uBeamTint, uShadows, uHighlights; uniform vec2 uTexel; ${NOISE}
         void main() {
+          // fine detail is crisped a little
           vec3 c = texture2D(tMap, vUv).rgb;
+          vec3 round = (texture2D(tMap, vUv + vec2(uTexel.x, 0.0)).rgb + texture2D(tMap, vUv - vec2(uTexel.x, 0.0)).rgb + texture2D(tMap, vUv + vec2(0.0, uTexel.y)).rgb + texture2D(tMap, vUv - vec2(0.0, uTexel.y)).rgb) * 0.25;
+          c = max(c + clamp((c - round) * 0.35, -0.06, 0.06), 0.0);
           if (uAO > 0.0) {
             float ao = texture2D(tAO, vUv).r;
             // shade stays coloured by what is around it, and lights keep their glow
@@ -113,13 +119,13 @@ export class FilmPipeline {
           gl_FragColor = vec4(c, 1.0);
           #include <tonemapping_fragment>
           c = gl_FragColor.rgb;
-          // grade: a gentle S-curve, a little more colour, cool shadows against warm light, darker corners
-          c = mix(c, c * c * (3.0 - 2.0 * c), 0.28);
+          // the hour's grade (grade.ts): an S-curve, richer colour, its own tint for shadows and highlights
+          c = mix(c, c * c * (3.0 - 2.0 * c), uContrast);
           float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
-          c = mix(vec3(l), c, 1.12);
-          c += mix(vec3(-0.004, 0.001, 0.010), vec3(0.016, 0.006, -0.010) * uWarm, smoothstep(0.02, 0.5, l));
+          c = mix(vec3(l), c, uSaturation);
+          c += uShadows * smoothstep(0.0, 0.05, l) * (1.0 - smoothstep(0.1, 0.5, l)) + uHighlights * smoothstep(0.15, 0.7, l);
           vec2 q = vUv - 0.5;
-          c *= 1.0 - 0.42 * smoothstep(0.32, 0.95, length(q * vec2(1.15, 1.0)));
+          c *= 1.0 - uVignette * smoothstep(0.32, 0.95, length(q * vec2(1.15, 1.0)));
           gl_FragColor = vec4(max(c, 0.0), 1.0);
           #include <colorspace_fragment>
           gl_FragColor.rgb += (ign(gl_FragCoord.xy + fract(uTime) * 61.0) - 0.5) * 0.016;
@@ -156,7 +162,7 @@ export class FilmPipeline {
     this.renderer.render(this.scene, this.camera);
   }
 
-  render(world: THREE.Scene, camera: THREE.PerspectiveCamera, plan: EffectPlan, o: { time: number; sun: THREE.Vector2; beams: number; beamTint: THREE.Color; warm: number; bloom: number }) {
+  render(world: THREE.Scene, camera: THREE.PerspectiveCamera, plan: EffectPlan, o: { time: number; sun: THREE.Vector2; beams: number; beamTint: THREE.Color; grade: Grade; bloom: number }) {
     const main = this.target(plan), r = this.renderer, auto = r.autoClear, shadows = r.shadowMap.autoUpdate;
     try {
       r.setRenderTarget(main);
@@ -179,7 +185,8 @@ export class FilmPipeline {
       if (beams > 0) this.pass('beams', this.beams!, { tMap: main.texture, tDepth: depth, uSun: o.sun, uAspect: camera.aspect });
       this.pass('final', null, {
         tMap: main.texture, tAO: this.ao![1].texture, tBloom: this.mips[0]!.texture, tBeams: this.beams!.texture,
-        uAO: plan.ao ? 0.9 : 0, uBloom: plan.bloom ? o.bloom : 0, uBeams: beams, uBeamTint: o.beamTint, uTime: o.time, uWarm: o.warm,
+        uAO: plan.ao ? 0.9 : 0, uBloom: plan.bloom ? o.bloom : 0, uBeams: beams, uBeamTint: o.beamTint, uTime: o.time, uTexel: texel(main),
+        uShadows: this.tint(0, o.grade.shadows), uHighlights: this.tint(1, o.grade.highlights), uSaturation: o.grade.saturation, uContrast: o.grade.contrast, uVignette: o.grade.vignette,
       });
     } finally { // also when the context is lost half way
       r.setRenderTarget(null);

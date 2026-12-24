@@ -9,13 +9,16 @@ import { releaseBikeGeometry } from './vehicles';
 import { BuiltWorld, GROVE, buildWorld, releaseSceneTextures } from './scene';
 import { Clouds } from './clouds';
 import { Grass, viewOfSelf } from './foliage';
-import { EffectPlan, cameraPose, effectPlan, nearDetail, sunRays } from './plan';
+import { EffectPlan, cameraPose, effectPlan, nearDetail, sunRays, turns } from './plan';
 import { FilmPipeline } from './post';
 import { installSoftShadows, softness } from './softShadows';
 import { releaseStonework } from './stonework';
 import type { ActorView, PlacedElement, SceneData } from './types';
 import { Walker, planWalkers, walkerAt } from './walkers';
-import { sceneLight } from './light';
+import { SkyState, sceneLight, skyChanged, skyEnvironment } from './light';
+import { gradeFor } from './grade';
+import { LampLights } from './lamps';
+import { WaterMirror, mirrorLevel } from './mirror';
 
 const SUN_DIR = new THREE.Vector3(-0.52, 0.74, 0.43).normalize(); // mid-afternoon, from the south-west
 const MOON_DIR = new THREE.Vector3(0.38, 0.8, 0.46).normalize();
@@ -90,6 +93,13 @@ export class World3D {
   private walkers: Walker[] = [];
   private data: SceneData | null = null;
   private sunAt = new THREE.Vector2();
+  private lamps = new LampLights();
+  private mirror = new WaterMirror();
+  private grade = gradeFor(12);
+  private surroundings: { state: SkyState; light: THREE.WebGLRenderTarget } | null = null;
+  private phone = false;
+  private tick = 0;
+  private shadowsStale = true; // another world, or other lamps: what was drawn no longer holds
 
   /**
    * `onFail` is told when the view can't go on (the GPU dropped the WebGL context, or the
@@ -103,6 +113,7 @@ export class World3D {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 0.7;
     this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.autoUpdate = false; // frame() says when
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.film = new FilmPipeline(this.renderer);
     const can = this.renderer.extensions;
@@ -127,18 +138,6 @@ export class World3D {
         gl_FragColor = vec4( mix( uHaze * 1.15, retColor * vec3( 0.50, 0.68, 0.98 ), smoothstep( -0.02, 0.30, skyUp ) ), 1.0 );`);
     }
     this.scene.add(sky, this.clouds.mesh);
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    const envScene = new THREE.Scene();
-    const envSky = new Sky();
-    envSky.scale.setScalar(800);
-    envSky.material.uniforms.sunPosition!.value.copy(SUN_DIR);
-    envSky.material.uniforms.turbidity!.value = 5.5;
-    envSky.material.uniforms.rayleigh!.value = 1.7;
-    envScene.add(envSky);
-    this.scene.environment = pmrem.fromScene(envScene, 0.02).texture;
-    this.scene.environmentIntensity = 0.55;
-    envSky.material.dispose();
-    pmrem.dispose();
     this.scene.fog = this.fog;
 
     this.scene.add(this.hemi);
@@ -146,7 +145,8 @@ export class World3D {
     this.sun.shadow.mapSize.set(2048, 2048);
     this.sun.shadow.bias = -0.0004;
     this.sun.shadow.normalBias = 0.035;
-    this.scene.add(this.sun, this.sun.target);
+    this.scene.add(this.sun, this.sun.target, this.lamps.group);
+    this.lightSurroundings();
 
     const ring = new THREE.RingGeometry(0.26, 0.34, 40);
     ring.rotateX(-Math.PI / 2);
@@ -158,7 +158,7 @@ export class World3D {
     // phones start a step down: their screens are dense and their GPUs small
     if (typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches) {
       this.quality = 1;
-      this.sun.shadow.mapSize.set(1024, 1024);
+      this.phone = true;
     }
 
     this.loadCharacters(0);
@@ -264,11 +264,15 @@ export class World3D {
     if (this.planned?.world === this.world && this.planned.key === key) return; // (asked every couple of minutes)
     if (plan.post !== this.plan.post) this.compiledParts = -1; // the film pipeline's shaders differ from the plain canvas's
     this.planned = { world: this.world, key };
+    this.shadowsStale = true;
     this.plan = plan;
     if (!plan.post) this.film.release();
     this.clouds.steps = plan.clouds;
     if (this.grass) this.grass.side = plan.grass;
     if (this.world?.petals) this.world.petals.visible = plan.petals;
+    this.sizeShadows();
+    this.lamps.set(this.indoors ? [] : this.world?.lamps ?? [], this.night, plan.lampShadows);
+    if (!plan.mirror) this.mirror.off();
     this.walkers = this.data && plan.walkers ? planWalkers(this.data, plan.walkers) : [];
   }
 
@@ -277,6 +281,25 @@ export class World3D {
     this.renderer.setRenderTarget(this.plan.post ? this.film.target(this.plan) : null);
     this.renderer.compile(o, this.camera, this.scene);
     this.renderer.setRenderTarget(null);
+  }
+
+  /** What shiny things reflect: worked out again when the sun has moved enough to tell. */
+  private lightSurroundings() {
+    const state: SkyState = { sun: this.sunDir.clone(), night: this.night, indoors: this.indoors };
+    if (!skyChanged(this.surroundings?.state ?? null, state)) return;
+    const light = skyEnvironment(this.renderer, state);
+    this.scene.environment = light.texture;
+    this.surroundings?.light.dispose();
+    this.surroundings = { state, light };
+  }
+
+  /** The sun's shadow map at the size the plan asks for (made again when next drawn). */
+  private sizeShadows() {
+    const size = Math.min(this.plan.shadowMap, this.phone ? 1024 : 2048, this.renderer.capabilities.maxTextureSize), shadow = this.sun.shadow;
+    if (shadow.mapSize.x === size) return;
+    shadow.mapSize.set(size, size);
+    shadow.map?.dispose();
+    shadow.map = null;
   }
 
   /** Hour of the day on campus (India Standard Time), or ?hour=… in the address for a look at another time. */
@@ -292,23 +315,23 @@ export class World3D {
     if (this.indoors) return;
     const hour = this.campusHour();
     const day = Math.sin(((hour - 6) / 12) * Math.PI); // 1 at noon, 0 at sunrise and sunset
+    if (this.night !== day < 0.04) this.compiledParts = -1; // the lamps' light comes or goes: shaders change
     this.night = day < 0.04;
-    const glass = this.mats.glass() as THREE.MeshStandardMaterial, lamp = this.mats.lampHead() as THREE.MeshStandardMaterial;
+    this.mats.setNight(this.night);
+    this.grade = gradeFor(hour);
     if (this.night) {
       this.outdoorSun.copy(MOON_DIR);
       this.sun.color.setHex(0x9fb6ff);
-      this.sun.intensity = 0.85;
+      this.sun.intensity = 1.25;
       this.hemi.color.setHex(0x93a6dc);
       this.hemi.groundColor.setHex(0x1c222b);
-      this.hemi.intensity = 0.5;
+      this.hemi.intensity = 0.95;
       this.sky.visible = false;
       this.scene.background = new THREE.Color(0x0a111f);
       this.fog.color.setHex(0x0a111f);
       this.fog.near = 34; this.fog.far = 125;
-      this.scene.environmentIntensity = 0.12;
+      this.scene.environmentIntensity = 2.2;
       this.renderer.toneMappingExposure = 0.95;
-      glass.emissive.setHex(0xffcf8a); glass.emissiveIntensity = 0.75;
-      lamp.emissiveIntensity = 5;
     } else {
       const el = THREE.MathUtils.degToRad(Math.max(17, day * 68));
       const az = ((hour - 12) / 12) * Math.PI;
@@ -326,12 +349,11 @@ export class World3D {
       u.rayleigh!.value = 1.7 + 1.6 * (1 - high);
       this.fog.color.setHex(0xe6c3a4).lerp(new THREE.Color(0xbfd3e2), high);
       this.fog.near = 38; this.fog.far = 135;
-      this.scene.environmentIntensity = 0.35 + 0.2 * high;
+      this.scene.environmentIntensity = 0.5 + 0.15 * high;
       this.renderer.toneMappingExposure = 0.84 - 0.14 * high;
-      glass.emissive.setHex(0x000000);
-      lamp.emissiveIntensity = 0.35;
     }
     this.sunDir = this.outdoorSun;
+    this.lightSurroundings();
     if (this.world?.lampGlow) this.world.lampGlow.visible = this.night;
     this.world?.night?.(this.night);
     const bright = this.night ? 0.1 : 0.75 + 0.25 * THREE.MathUtils.smoothstep(day, 0.05, 0.5), c = this.clouds.mesh.material.uniforms;
@@ -365,7 +387,8 @@ export class World3D {
     this.hemi.intensity = indoors ? 1.5 : 0.75;
     this.hemi.color.setHex(indoors ? 0xfff6ea : 0xcfe4ff);
     this.hemi.groundColor.setHex(indoors ? 0x9a9084 : 0x6b7a4a);
-    this.scene.environmentIntensity = indoors ? 0.3 : 0.55;
+    this.scene.environmentIntensity = indoors ? 0.4 : 0.55;
+    if (indoors) this.lightSurroundings(); // (outdoors the clock does)
     this.replan();
   }
 
@@ -582,13 +605,20 @@ export class World3D {
     this.cullBeyondFog();
     this.grass?.update(this.tmp.set(this.focus.x - Math.sin(this.yaw) * 7, 0, this.focus.z - Math.cos(this.yaw) * 7), this.focus);
     this.clouds.mesh.material.uniforms.uTime!.value = now / 1000;
+    this.lamps.update(this.focus.x, this.focus.z, seconds);
+    const water = this.world?.water, level = this.plan.mirror && water ? mirrorLevel(water.bodies, this.camera, this.fog.near) : null;
+    const shadowReady = !!this.sun.shadow.map && !this.shadowsStale, turn = turns(this.tick++, { shadowReady, mirrorReady: level !== null && this.mirror.ready(level) });
+    this.renderer.shadowMap.needsUpdate = turn.shadow;
+    this.shadowsStale = false;
+    if (level === null) this.mirror.off();
+    else if (turn.mirror) this.mirror.render(this.renderer, this.scene, this.camera, level, [...water!.unseen, this.grass?.mesh, this.world?.petals, this.world?.lampGlow, this.marker]);
     if (!this.plan.post) { this.renderer.render(this.scene, this.camera); return; }
     const front = this.tmp.copy(this.sunDir).transformDirection(this.camera.matrixWorldInverse).z < 0;
     const sun = this.tmp.copy(this.sunDir).multiplyScalar(500).add(this.camera.position).project(this.camera);
     this.sunAt.set(sun.x * 0.5 + 0.5, sun.y * 0.5 + 0.5);
     this.film.render(this.scene, this.camera, this.plan, {
       time: now / 1000, sun: this.sunAt, beams: 0.55 * sunRays({ x: sun.x, y: sun.y, front }).strength,
-      beamTint: this.sun.color, warm: this.night ? 0 : 1, bloom: this.night ? 0.5 : 0.22,
+      beamTint: this.sun.color, grade: this.grade, bloom: this.night ? 0.5 : 0.22,
     });
   }
 
@@ -625,9 +655,6 @@ export class World3D {
     this.renderer.setSize(this.width, this.height, false);
     this.replan();
     if (this.quality === 0) {
-      this.sun.shadow.mapSize.set(1024, 1024);
-      this.sun.shadow.map?.dispose();
-      this.sun.shadow.map = null;
       this.renderer.shadowMap.type = THREE.PCFShadowMap;
       this.renderer.shadowMap.needsUpdate = true;
     }
@@ -692,7 +719,9 @@ export class World3D {
     this.sky.material.dispose();
     this.sun.shadow.map?.dispose();
     this.sun.shadow.map = null;
-    this.scene.environment?.dispose();
+    this.surroundings?.light.dispose();
+    this.lamps.dispose();
+    this.mirror.dispose();
     // textures shared by every world on the page hold a listener per renderer; free them so this
     // renderer can go (the next world re-uploads them)
     releaseSceneTextures();

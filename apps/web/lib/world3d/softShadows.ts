@@ -18,19 +18,19 @@ export function installSoftShadows() {
 		if ( shadowRadius > 1.0 ) {
 			float turn = 6.2832 * fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) );
 			float perDepth = shadowRadius * 0.001, reach = min( perDepth * 0.05, 0.02 ), sumZ = 0.0, found = 0.0;
-			for ( int i = 0; i < 6; i ++ ) {
+			for ( int i = 0; i < 8; i ++ ) {
 				float a = turn + float( i ) * 2.39996;
-				float z = unpackRGBAToDepth( texture2D( shadowMap, shadowCoord.xy + vec2( cos( a ), sin( a ) ) * reach * sqrt( ( float( i ) + 0.5 ) / 6.0 ) ) );
+				float z = unpackRGBAToDepth( texture2D( shadowMap, shadowCoord.xy + vec2( cos( a ), sin( a ) ) * reach * float( i ) / 7.0 ) );
 				if ( z < shadowCoord.z ) { sumZ += z; found += 1.0; }
 			}
-			if ( found > 0.0 ) {
+			if ( found > 0.0 ) { // (the first probe is the point itself, so thin things aren't missed)
 				float wide = clamp( ( shadowCoord.z - sumZ / found ) * perDepth, 1.1 / shadowMapSize.x, reach );
 				shadow = 0.0;
-				for ( int i = 0; i < 10; i ++ ) {
+				for ( int i = 0; i < 18; i ++ ) {
 					float a = turn + float( i ) * 2.39996;
-					shadow += texture2DCompare( shadowMap, shadowCoord.xy + vec2( cos( a ), sin( a ) ) * wide * sqrt( ( float( i ) + 0.5 ) / 10.0 ), shadowCoord.z );
+					shadow += texture2DCompare( shadowMap, shadowCoord.xy + vec2( cos( a ), sin( a ) ) * wide * sqrt( ( float( i ) + 0.5 ) / 18.0 ), shadowCoord.z );
 				}
-				shadow /= 10.0;
+				shadow /= 18.0;
 			}
 		} else {
 ${standard}

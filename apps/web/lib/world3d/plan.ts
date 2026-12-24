@@ -15,24 +15,30 @@ export interface EffectPlan {
   softShadows: boolean;
   /** passers-by strolling the paths (drawn only here: nobody else sees them) */
   walkers: number;
+  /** water reflects the world, drawn a second time, not just the sky */
+  mirror: boolean;
+  /** the two nearest street lamps cast shadows after dark */
+  lampShadows: boolean;
+  /** pixels along one side of the sun's shadow map */
+  shadowMap: number;
   /** antialiasing samples of the film pipeline's picture */
   samples: number;
 }
 
-const PLAIN: EffectPlan = { post: false, ao: false, bloom: false, rays: false, clouds: 0, grass: 0, petals: false, softShadows: false, walkers: 0, samples: 0 };
+const PLAIN: EffectPlan = { post: false, ao: false, bloom: false, rays: false, clouds: 0, grass: 0, petals: false, softShadows: false, walkers: 0, mirror: false, lampShadows: false, shadowMap: 2048, samples: 0 };
 
 /**
  * `quality` is World3D's step (2 best, 0 lowest). Rooms always use the plain renderer: a shared
  * screen has to show its own colours, not graded ones.
  */
 export function effectPlan(o: { quality: number; indoors: boolean; night: boolean; backdrop?: boolean; /** can this machine draw into high-dynamic-range pictures? */ hdr?: boolean }): EffectPlan {
-  if (o.indoors) return { ...PLAIN };
+  if (o.indoors) return { ...PLAIN, shadowMap: o.quality <= 0 ? 1024 : 2048 };
   const walkers = o.backdrop ? 0 : [2, 4, 8][o.quality] ?? 0;
-  if (o.quality <= 0 || o.hdr === false) return { ...PLAIN, walkers };
+  if (o.quality <= 0 || o.hdr === false) return { ...PLAIN, walkers, shadowMap: o.quality <= 0 ? 1024 : 2048 };
   const best = o.quality >= 2;
   return {
     post: true, ao: best, bloom: true, rays: !o.night, clouds: best ? 22 : 12,
-    grass: best ? 150 : 84, petals: true, softShadows: best, walkers, samples: 2,
+    grass: best ? 150 : 84, petals: true, softShadows: best, walkers, mirror: best, lampShadows: best && o.night, shadowMap: 2048, samples: 2,
   };
 }
 
@@ -66,4 +72,12 @@ export const DETAIL_NEAR = 16;
 /** Whether a clump of trees `gap` tiles away is drawn in detail, given whether it was a moment ago. */
 export function nearDetail(gap: number, was: boolean) {
   return gap < DETAIL_NEAR + (was ? 5 : 0);
+}
+
+/**
+ * The sun's shadows and the water's reflection are each drawn every other frame, on different ones
+ * (both keep the view they were drawn for, so they stay in place in between); at once if missing.
+ */
+export function turns(frame: number, o: { shadowReady: boolean; mirrorReady: boolean }) {
+  return { shadow: frame % 2 === 0 || !o.shadowReady, mirror: frame % 2 === 1 || !o.mirrorReady };
 }

@@ -186,6 +186,54 @@ export class MeshBuilder {
     }
   }
 
+  /** A flat convex face turned to look away from `centre`; UVs lie along its two widest directions. */
+  face(points: THREE.Vector3[], centre: THREE.Vector3, uvScale = 1) {
+    const n = new THREE.Vector3().subVectors(points[1]!, points[0]!).cross(new THREE.Vector3().subVectors(points[2]!, points[0]!)).normalize();
+    const flip = n.dot(new THREE.Vector3().subVectors(points[0]!, centre)) < 0;
+    if (flip) n.negate();
+    const [ax, ay, az] = [Math.abs(n.x), Math.abs(n.y), Math.abs(n.z)];
+    for (let i = 1; i + 1 < points.length; i++) {
+      for (const p of flip ? [points[0]!, points[i + 1]!, points[i]!] : [points[0]!, points[i]!, points[i + 1]!]) {
+        this.pos.push(p.x, p.y, p.z);
+        this.nor.push(n.x, n.y, n.z);
+        if (ay >= ax && ay >= az) this.uv.push(p.x / uvScale, p.z / uvScale);
+        else this.uv.push((ax > az ? p.z : p.x) / uvScale, p.y / uvScale);
+      }
+    }
+  }
+
+  /** A box with its edges and corners cut off, so they catch the light. */
+  bevelBox(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, bevel: number, uvScale = 1) {
+    const c = [(x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2], h = [Math.abs(x1 - x0) / 2, Math.abs(y1 - y0) / 2, Math.abs(z1 - z0) / 2];
+    const cut = Math.min(bevel, Math.min(...h) * 0.6), centre = new THREE.Vector3(...c);
+    /** the corner with these signs, as it lies on the side across `axis` */
+    const at = (axis: number, s: number[]) => new THREE.Vector3(...[0, 1, 2].map((k) => c[k]! + s[k]! * (h[k]! - (k === axis ? 0 : cut))));
+    const signs = (a: number, sa: number, b: number, sb: number, k: number, sk: number) => { const s = [0, 0, 0]; s[a] = sa; s[b] = sb; s[k] = sk; return s; };
+    for (let a = 0; a < 3; a++) {
+      const b = (a + 1) % 3, k = (a + 2) % 3;
+      for (const sa of [-1, 1]) {
+        this.face([[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([p, q]) => at(a, signs(a, sa, b, p!, k, q!))), centre, uvScale);
+        for (const sb of [-1, 1]) this.face([at(a, signs(a, sa, b, sb, k, -1)), at(b, signs(a, sa, b, sb, k, -1)), at(b, signs(a, sa, b, sb, k, 1)), at(a, signs(a, sa, b, sb, k, 1))], centre, uvScale);
+      }
+    }
+    for (const x of [-1, 1]) for (const y of [-1, 1]) for (const z of [-1, 1]) this.face([at(0, [x, y, z]), at(1, [x, y, z]), at(2, [x, y, z])], centre, uvScale);
+  }
+
+  /** Copies in a ready-made shape. */
+  add(shape: THREE.BufferGeometry, place?: THREE.Matrix4) {
+    const g = shape.index ? shape.toNonIndexed() : shape.clone();
+    if (place) g.applyMatrix4(place);
+    const p = g.attributes.position!.array, n = g.attributes.normal!.array, uv = g.attributes.uv?.array;
+    for (const v of p) this.pos.push(v);
+    for (const v of n) this.nor.push(v);
+    for (let i = 0; i < (p.length / 3) * 2; i++) this.uv.push(uv?.[i] ?? 0);
+  }
+
+  /** Everything another builder holds. */
+  join(other: MeshBuilder) {
+    for (const k of ['pos', 'nor', 'uv'] as const) for (const v of other[k]) this[k].push(v);
+  }
+
   get empty() { return this.pos.length === 0; }
 
   build(): THREE.BufferGeometry {

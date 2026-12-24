@@ -134,7 +134,8 @@ export function treeModel(seed: number, height: number, spread: number): GrownMo
     for (let k = 0; k < sides; k++) {
       const corner = (t: number, end: typeof a, at: number) => {
         const n = s1.clone().multiplyScalar(Math.cos(t)).addScaledVector(s2, Math.sin(t));
-        return { p: v(end).addScaledVector(n, flare(end)), n, u: (t / Math.PI) * 0.5, w: at };
+        // (run on a little past the joint: pieces that meet at an angle would leave a gap)
+        return { p: v(end).addScaledVector(n, flare(end)).addScaledVector(dir, end === nodes[0] ? 0 : (end === a ? -0.5 : 0.5) * end.r), n, u: (t / Math.PI) * 0.5, w: at };
       };
       const t0 = (k / sides) * Math.PI * 2, t1 = ((k + 1) / sides) * Math.PI * 2;
       const q = [corner(t0, a, a.y), corner(t1, a, a.y), corner(t1, b, b.y), corner(t0, b, b.y)];
