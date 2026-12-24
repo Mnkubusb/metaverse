@@ -153,7 +153,7 @@ export class Materials {
 
   /** A painted name board, lit from within after dark. */
   sign(map: THREE.Texture) {
-    return this.once(`sign:${map.uuid}`, () => new THREE.MeshStandardMaterial({ map, roughness: 0.55, side: THREE.DoubleSide, emissive: 0xffffff, emissiveMap: map, emissiveIntensity: this.night ? GLOW.sign : 0 }));
+    return this.once(`sign:${map.uuid}`, () => new THREE.MeshStandardMaterial({ map, roughness: 0.55, emissive: 0xffffff, emissiveMap: map, emissiveIntensity: this.night ? GLOW.sign : 0 }));
   }
 
   /** Vehicle paint: a coloured coat with a little metal flake under clear lacquer. */

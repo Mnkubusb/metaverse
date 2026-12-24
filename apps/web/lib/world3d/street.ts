@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { MeshBuilder } from './geometry';
 
 // Street furniture made from round and bevelled shapes. Each adds to builders the scene draws in one go.
@@ -63,4 +64,11 @@ export function gateway(body: MeshBuilder, trim: MeshBuilder, x0: number, x1: nu
   trim.bevelBox(x0 - 0.16, 1.94, z - 0.3, x1 + 0.16, 2.02, z + 0.3, 0.02, 2);
   trim.bevelBox(x0 - 0.18, 2.58, z - 0.33, x1 + 0.18, 2.66, z + 0.33, 0.02, 2);
   trim.bevelBox(x0 - 0.1, 2.66, z - 0.25, x1 + 0.1, 2.71, z + 0.25, 0.015, 2);
+}
+
+/** A painted board, lettered on both faces. */
+export function signBoard(w: number, h: number) {
+  const front = new THREE.PlaneGeometry(w, h), back = new THREE.PlaneGeometry(w, h).rotateY(Math.PI), both = mergeGeometries([front, back]);
+  front.dispose(); back.dispose();
+  return both;
 }

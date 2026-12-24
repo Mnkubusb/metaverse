@@ -866,6 +866,16 @@ check("mirror: goes by the water itself, not the box round it", () => {
   assert.equal(m.mirrorFor(bent, camAt(3, 3, 30, 3, 0, 20), 24).share, 1); // standing over it
   assert.equal(m.mirrorFor([waterOf([[0, 0], [1, 1]])], camAt(0, 3, 5, 0, 0, 0), 24), null); // no area at all
 });
+check("signs read the right way round from both sides", () => {
+  const g = m.signBoard(4, 1), p = g.attributes.position, uv = g.attributes.uv, n = g.attributes.normal, ix = g.index, v = (i) => new m.THREE.Vector3().fromBufferAttribute(p, i), facing = new Set();
+  for (let t = 0; t < ix.count; t += 3) {
+    const [a, b, c] = [0, 1, 2].map((k) => ix.getX(t + k)), z = v(b).sub(v(a)).cross(v(c).sub(v(a))).z;
+    facing.add(Math.sign(z)); assert.equal(Math.sign(n.getZ(a)), Math.sign(z));
+    for (const i of [a, b, c]) assert.ok(Math.abs(uv.getX(i) - (p.getX(i) * Math.sign(z) / 4 + 0.5)) < 1e-6 && Math.abs(uv.getY(i) - (p.getY(i) + 0.5)) < 1e-6);
+  }
+  assert.equal(facing.size, 2);
+  const { mats } = slowMats(); assert.equal(mats.sign(new m.THREE.Texture()).side, m.THREE.FrontSide); // or the two faces would fight
+});
 check("mirror: at a weir one level fades out before the other fades in", () => {
   const mir = new m.WaterMirror(), dt = 1 / 60, up = { level: -0.12, share: 1 }, down = { level: -0.62, share: 1 };
   assert.deepEqual({ ...mir.follow(up, dt) }, up); // coming into view: at once

@@ -5,7 +5,7 @@ import { Materials } from './materials';
 import type { SceneData, SceneProp } from './types';
 import { hasModel, placeModels, type ModelProp } from './models';
 import { ParkedBike, buildBikes } from './vehicles';
-import { bench, gateway, lampPost, litterBin } from './street';
+import { bench, gateway, lampPost, litterBin, signBoard } from './street';
 import { BLOSSOMS, Shedding, fallingPetals, blossomTexture, ivyGeometry, leafTexture, leafyMaterial, releaseFoliageTextures, treeModel, windTime } from './foliage';
 import { buildFlag, buildLanterns } from './lanterns';
 import { landmarksFor } from './landmarks';
@@ -359,7 +359,7 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
   for (const bd of boards) {
     const tex = signTexture(bd.text, bd.w / bd.h, bd.bg);
     const mat = mats.sign(tex);
-    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(bd.w, bd.h), mat);
+    const mesh = new THREE.Mesh(signBoard(bd.w, bd.h), mat);
     mesh.position.set(bd.x, bd.y, bd.z);
     mesh.castShadow = true;
     group.add(mesh);
