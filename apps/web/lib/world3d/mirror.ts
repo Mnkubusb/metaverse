@@ -1,28 +1,73 @@
 import * as THREE from 'three';
 import { viewOfSelf } from './foliage';
 import type { Body } from './water';
+import type { Pt } from './geometry';
 
 /** What the water's shader needs to find its reflection; `uMirrorAt` is the level it was made for. */
 export const mirrorUniforms = {
   uMirror: { value: null as THREE.Texture | null }, uMirrorMat: { value: new THREE.Matrix4() }, uMirrorAt: { value: 1e6 }, uMirrorShare: { value: 1 },
 };
 
-const frustum = new THREE.Frustum(), box = new THREE.Box3(), m4 = new THREE.Matrix4();
+const frustum = new THREE.Frustum(), m4 = new THREE.Matrix4();
 
 /** Water further off than this (tiles) just reflects sky: a second picture of the world isn't worth its cost. */
 export const MIRROR_REACH = 24;
 
-/** Level of the nearest water the camera sees from above, and how fully it shows the world (fading out towards `reach`); null when there is none. */
-export function mirrorFor(bodies: readonly Body[], camera: THREE.PerspectiveCamera, reach: number): { level: number; share: number } | null {
+/** How fully (0-1) the water at one level shows the world. */
+export interface Reflection { level: number; share: number }
+
+const cutUp = new WeakMap<Body, Pt[][]>();
+/** A water's outline as triangles, worked out once. */
+function triangles(b: Body): Pt[][] {
+  let out = cutUp.get(b);
+  if (!out) {
+    out = b.ring.length < 3 ? [] : THREE.ShapeUtils.triangulateShape(b.ring.map(([x, z]) => new THREE.Vector2(x, z)), []).map((t) => t.map((i) => b.ring[i]!));
+    cutUp.set(b, out);
+  }
+  return out;
+}
+
+/** The part of a flat piece of water that the camera's view takes in (empty when none). */
+function inView(piece: Pt[], level: number): Pt[] {
+  let poly = piece;
+  for (const { normal: n, constant } of frustum.planes) {
+    const side = poly.map(([x, z]) => n.x * x + n.y * level + n.z * z + constant), kept: Pt[] = [];
+    poly.forEach((p, i) => {
+      const j = (i + 1) % poly.length, q = poly[j]!, a = side[i]!, b = side[j]!;
+      if (a >= 0) kept.push(p);
+      if (a >= 0 !== b >= 0) { const t = a / (a - b); kept.push([p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]); }
+    });
+    poly = kept;
+    if (poly.length < 3) return [];
+  }
+  return poly;
+}
+
+/** From a point to a convex outline (0 inside). */
+function gap(poly: Pt[], x: number, z: number) {
+  let near = Infinity, left = false, right = false;
+  poly.forEach(([ax, az], i) => {
+    const [bx, bz] = poly[(i + 1) % poly.length]!, dx = bx - ax, dz = bz - az, turn = dx * (z - az) - dz * (x - ax);
+    if (turn > 0) left = true; else if (turn < 0) right = true;
+    const t = Math.min(1, Math.max(0, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)));
+    near = Math.min(near, Math.hypot(ax + dx * t - x, az + dz * t - z));
+  });
+  return left && right ? near : 0;
+}
+
+/** The nearest water the camera really sees from above, fading out towards `reach`; null when there is none. */
+export function mirrorFor(bodies: readonly Body[], camera: THREE.PerspectiveCamera, reach: number): Reflection | null {
   frustum.setFromProjectionMatrix(m4.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
-  const eye = new THREE.Vector3().setFromMatrixPosition(camera.matrixWorld);
+  const { x, y, z } = new THREE.Vector3().setFromMatrixPosition(camera.matrixWorld);
   let best: number | null = null, near = reach;
   for (const b of bodies) {
-    if (eye.y <= b.level + 0.05) continue;
-    box.makeEmpty();
-    for (const [x, z] of b.ring) { box.expandByPoint(new THREE.Vector3(x, b.level - 0.01, z)); box.expandByPoint(new THREE.Vector3(x, b.level + 0.01, z)); }
-    const d = box.distanceToPoint(eye);
-    if (d < near && frustum.intersectsBox(box)) { near = d; best = b.level; }
+    if (y <= b.level + 0.05) continue;
+    for (const piece of triangles(b)) {
+      const seen = inView(piece, b.level);
+      if (!seen.length) continue;
+      const d = Math.hypot(gap(seen, x, z), y - b.level);
+      if (d < near) { near = d; best = b.level; }
+    }
   }
   return best === null ? null : { level: best, share: Math.min(1, (reach - near) / 7) };
 }
@@ -49,12 +94,17 @@ export function reflectedCamera(camera: THREE.PerspectiveCamera, level: number, 
   return out;
 }
 
+/** Seconds a full reflection takes to come or go. */
+const FADE = 0.35;
+
 /** Draws the world as the water reflects it, at a fraction of the screen's size. */
 export class WaterMirror {
   private target: THREE.WebGLRenderTarget | null = null;
   private camera = new THREE.PerspectiveCamera();
   private size = new THREE.Vector2();
   private self = new THREE.Vector3();
+
+  private shown: Reflection | null = null;
 
   constructor() { this.camera.matrixAutoUpdate = true; }
 
@@ -85,12 +135,25 @@ export class WaterMirror {
     }
   }
 
+  /**
+   * What to show this frame, given what the camera sees. There is one picture, so where water lies
+   * at two levels (a weir) the old one fades to plain sky before the new one fades in.
+   */
+  follow(want: Reflection | null, seconds: number): Reflection | null {
+    if (!want || !this.shown) return this.shown = want && { ...want };
+    const s = this.shown, step = seconds / FADE, to = want.level === s.level ? want.share : 0;
+    s.share = s.share < to ? Math.min(to, s.share + step) : Math.max(to, s.share - step);
+    if (want.level !== s.level && s.share === 0) s.level = want.level;
+    return s;
+  }
+
   /** Is there a picture to show for water at this level? */
   ready(level: number) { return mirrorUniforms.uMirrorAt.value === level; }
 
   /** Water goes back to reflecting plain sky. */
-  off() { mirrorUniforms.uMirrorAt.value = 1e6; }
+  off() { mirrorUniforms.uMirrorAt.value = 1e6; this.shown = null; }
 
+  /** Frees the picture; it is made again if it is needed later. */
   dispose() {
     this.off();
     mirrorUniforms.uMirror.value = null;

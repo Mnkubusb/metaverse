@@ -852,6 +852,53 @@ check("mirror: leaves aren't thinned out as if the reflection stood where the pl
   new m.WaterMirror().render(r, new m.THREE.Scene(), cam, -0.2, []);
   assert.ok(during > 0 && during < 0.1); assert.ok(m.viewOfSelf.value.equals(before));
 });
+const camAt = (x, y, z, tx, ty, tz) => { const c = new m.THREE.PerspectiveCamera(50, 1.6, 0.2, 900); c.position.set(x, y, z); c.lookAt(tx, ty, tz); c.updateMatrixWorld(); return c; };
+const waterOf = (ring, level = -0.14) => ({ ring, level, depth: 1, flow: [0, 0], steps: false });
+check("mirror: goes by the water itself, not the box round it", () => {
+  // a river bent like an L; the camera stands in the empty corner of its box
+  const bent = [waterOf([[0, 0], [60, 0], [60, 6], [6, 6], [6, 60], [0, 60]])];
+  assert.equal(m.mirrorFor(bent, camAt(40, 3, 40, 60, 0, 60), 24), null); // looking away from both arms
+  assert.equal(m.mirrorFor(bent, camAt(40, 3, 40, 40, 0, 0), 24), null); // in view, but 34 off
+  const near = m.mirrorFor(bent, camAt(30, 3, 20, 30, 0, 0), 24);
+  assert.ok(near && near.share > 0.9);
+  // the near arm is behind the camera: only the far one, out of reach, can be seen
+  assert.equal(m.mirrorFor(bent, camAt(12, 3, 40, 60, 0, 4), 24), null);
+  assert.equal(m.mirrorFor(bent, camAt(3, 3, 30, 3, 0, 20), 24).share, 1); // standing over it
+  assert.equal(m.mirrorFor([waterOf([[0, 0], [1, 1]])], camAt(0, 3, 5, 0, 0, 0), 24), null); // no area at all
+});
+check("mirror: at a weir one level fades out before the other fades in", () => {
+  const mir = new m.WaterMirror(), dt = 1 / 60, up = { level: -0.12, share: 1 }, down = { level: -0.62, share: 1 };
+  assert.deepEqual({ ...mir.follow(up, dt) }, up); // coming into view: at once
+  let last = { ...up }, levels = [];
+  for (let i = 0; i < 90; i++) {
+    const now = { ...mir.follow(down, dt) };
+    if (now.level === last.level) assert.ok(Math.abs(now.share - last.share) < 0.08); else { assert.ok(last.share < 0.08 && now.share < 0.08); levels.push(now.level); }
+    last = now;
+  }
+  assert.deepEqual(levels, [-0.62]); assert.deepEqual(last, down);
+  const half = { ...mir.follow(up, 0.1) }; assert.ok(half.level === -0.62 && half.share < 1 && half.share > 0);
+  assert.ok(mir.follow(down, 0.05).share > half.share); // changed its mind: back up, no dip to nothing
+  assert.equal(mir.follow(null, dt), null);
+  assert.deepEqual({ ...mir.follow(up, dt) }, up); // nothing left over from before
+  mir.follow(down, 0.1); mir.off(); assert.deepEqual({ ...mir.follow(down, dt) }, down);
+});
+check("a frame's reflection: never before there are shadows, its own turn after, freed when it isn't wanted", () => {
+  const drawn = [], cam = camAt(0, 3, 10, 0, 0, 0), bodies = [waterOf([[-5, -5], [5, -5], [5, 5], [-5, 5]])];
+  const renderer = Object.assign(stub(), { render() { drawn.push(1); }, capabilities: { maxTextureSize: 4096 } }), sun = new m.THREE.DirectionalLight(); sun.castShadow = true;
+  const w = world({ renderer, sun, camera: cam, tick: 0, shadowsStale: true, plan: m.effectPlan({ quality: 2, indoors: false, night: false }) });
+  w.world.water = { bodies, unseen: [] }; w.world.buildings = [];
+  w.reflect(1 / 60);
+  assert.equal(drawn.length, 0); assert.equal(renderer.shadowMap.needsUpdate, true); assert.equal(w.mirror.ready(-0.14), false);
+  sun.shadow.map = { dispose() {} };
+  w.reflect(1 / 60); assert.equal(drawn.length, 1); assert.equal(w.mirror.ready(-0.14), true); assert.equal(m.mirrorUniforms.uMirrorShare.value, 1);
+  const before = drawn.length; for (let i = 0; i < 10; i++) w.reflect(1 / 60);
+  assert.equal(drawn.length - before, 5);
+  let freed = 0; m.mirrorUniforms.uMirror.value.renderTarget?.addEventListener("dispose", () => freed++);
+  w.mirror.target.addEventListener("dispose", () => freed++);
+  w.quality = 1; w.planned = null; w.replan(); assert.ok(freed > 0); assert.equal(w.mirror.ready(-0.14), false);
+  w.world.water = null; w.reflect(1 / 60); // a place without water
+  w.world = null; w.reflect(1 / 60);
+});
 check("sky light: everything in the surroundings is near enough to be captured, and is made once", () => {
   const { THREE } = m, s = new m.Surroundings(), sun = new THREE.Vector3(0.3, 0.8, 0.2).normalize(), made = new Map();
   for (const state of [{ sun, night: false, indoors: false }, { sun, night: true, indoors: false }, { sun, night: false, indoors: true }]) for (const again of [0, 1]) {

@@ -274,7 +274,7 @@ export class World3D {
     if (this.world?.petals) this.world.petals.visible = plan.petals;
     this.sizeShadows();
     this.lamps.set((plan.lamps && this.world?.lamps) || NO_LAMPS, this.night, plan.lampShadows);
-    if (!plan.mirror) this.mirror.off();
+    if (!plan.mirror) this.mirror.dispose();
     this.walkers = this.data && plan.walkers ? planWalkers(this.data, plan.walkers) : [];
   }
 
@@ -608,13 +608,7 @@ export class World3D {
     this.grass?.update(this.tmp.set(this.focus.x - Math.sin(this.yaw) * 7, 0, this.focus.z - Math.cos(this.yaw) * 7), this.focus);
     this.clouds.mesh.material.uniforms.uTime!.value = now / 1000;
     this.lamps.update(this.focus.x, this.focus.z, seconds);
-    const water = this.world?.water, seen = this.plan.mirror && water ? mirrorFor(water.bodies, this.camera, MIRROR_REACH) : null, level = seen?.level ?? null;
-    if (seen) mirrorUniforms.uMirrorShare.value = seen.share;
-    const shadowReady = !!this.sun.shadow.map && !this.shadowsStale, turn = turns(this.tick++, { shadowReady, mirrorReady: level !== null && this.mirror.ready(level) });
-    this.renderer.shadowMap.needsUpdate = turn.shadow;
-    this.shadowsStale = false;
-    if (level === null) this.mirror.off();
-    else if (turn.mirror) this.mirror.render(this.renderer, this.scene, this.camera, level, [...water!.unseen, ...unmirrored(this.world!.buildings, this.camera.position), this.grass?.mesh, this.world?.petals, this.world?.lampGlow, this.marker]);
+    this.reflect(seconds);
     if (!this.plan.post) { this.renderer.render(this.scene, this.camera); return; }
     const front = this.tmp.copy(this.sunDir).transformDirection(this.camera.matrixWorldInverse).z < 0;
     const sun = this.tmp.copy(this.sunDir).multiplyScalar(500).add(this.camera.position).project(this.camera);
@@ -623,6 +617,19 @@ export class World3D {
       time: now / 1000, sun: this.sunAt, beams: 0.55 * sunRays({ x: sun.x, y: sun.y, front }).strength,
       beamTint: this.sun.color, grade: this.grade, bloom: this.night ? 0.5 : 0.22,
     });
+  }
+
+  /** Settles what the coming picture redraws besides itself: shadows and the water's reflection, in turns. */
+  private reflect(seconds: number) {
+    const water = this.world?.water, shadows = !!this.sun.shadow.map;
+    // (a world's first picture makes its shadows; a reflection drawn before that would lack them)
+    const seen = this.mirror.follow(this.plan.mirror && water && shadows ? mirrorFor(water.bodies, this.camera, MIRROR_REACH) : null, seconds);
+    const turn = turns(this.tick++, { shadowReady: shadows && !this.shadowsStale, mirrorReady: !!seen && this.mirror.ready(seen.level) });
+    this.renderer.shadowMap.needsUpdate = turn.shadow;
+    this.shadowsStale = false;
+    if (!seen) { this.mirror.off(); return; }
+    mirrorUniforms.uMirrorShare.value = seen.share;
+    if (turn.mirror) this.mirror.render(this.renderer, this.scene, this.camera, seen.level, [...water!.unseen, ...unmirrored(this.world!.buildings, this.camera.position), this.grass?.mesh, this.world?.petals, this.world?.lampGlow, this.marker]);
   }
 
   /** Hides clumps of trees wholly beyond the fog (fully fogged anyway) and picks how much detail the
