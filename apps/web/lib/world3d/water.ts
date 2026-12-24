@@ -2,16 +2,11 @@ import * as THREE from 'three';
 import { cutAcross, flowDirection } from './flow';
 import { FlatBuilder, MeshBuilder, Pt, hash2, offsetRing, openRing, signedArea } from './geometry';
 import type { Landmarks } from './landmarks';
+import { sceneLight } from './light';
 import type { Materials } from './materials';
 import { cliffMesh } from './sdf';
 import type { SceneFeature } from './types';
 import { windTime } from './foliage';
-
-/** Light the water needs to know about; World3D keeps these current with the time of day. */
-export const waterLight = {
-  uSun: { value: new THREE.Vector3(0, 1, 0) }, uSunColour: { value: new THREE.Color(1, 1, 1) },
-  uSky: { value: new THREE.Color(0.3, 0.5, 0.8) }, uHorizon: { value: new THREE.Color(0.7, 0.8, 0.9) }, uDay: { value: 1 },
-};
 
 // the same ripples for the surface, the light on the bottom and the bending of what's below
 const RIPPLES = `
@@ -112,7 +107,7 @@ export function withOpening(base: THREE.MeshStandardMaterial, t: THREE.Texture, 
 function underwater(base: THREE.MeshStandardMaterial, body: Body) {
   const m = base.clone();
   m.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, waterLight, { uTime: windTime, uLevel: { value: body.level }, uFlow: { value: new THREE.Vector2(...body.flow) } });
+    Object.assign(shader.uniforms, sceneLight, { uTime: windTime, uLevel: { value: body.level }, uFlow: { value: new THREE.Vector2(...body.flow) } });
     shader.vertexShader = shader.vertexShader.replace('void main() {', 'varying vec3 vAt;\nvoid main() {').replace('#include <project_vertex>', '#include <project_vertex>\nvAt = (modelMatrix * vec4(transformed, 1.0)).xyz;');
     shader.fragmentShader = shader.fragmentShader.replace('void main() {', `varying vec3 vAt; uniform float uTime, uLevel, uDay; uniform vec2 uFlow; uniform vec3 uSun, uSunColour; ${RIPPLES}
       float net(vec2 p) { // caustics: two drifting webs, bright where both have a thread
@@ -137,7 +132,7 @@ function underwater(base: THREE.MeshStandardMaterial, body: Body) {
           outgoingLight += diffuseColor.rgb * uSunColour * web * 1.6 * uDay * smoothstep(0.0, 0.18, below) * exp(-below * 0.7);
           outgoingLight *= exp(-vec3(1.15, 0.52, 0.56) * below);          // red is swallowed first
           outgoingLight += vec3(0.012, 0.040, 0.042) * (1.0 - exp(-below * 1.3)) * (0.25 + 0.75 * uDay);
-        } else outgoingLight *= 1.0 - 0.45 * smoothstep(0.12, 0.0, -below); // a wet line just above it
+        } else outgoingLight *= 1.0 - 0.45 * (1.0 - smoothstep(0.0, 0.12, -below)); // a wet line just above it
         #include <opaque_fragment>`);
   };
   m.customProgramCacheKey = () => 'underwater';
@@ -166,7 +161,7 @@ function surfaceMaterial(body: Body) {
         vec3 glint = uSunColour * (pow(max(dot(r, uSun), 0.0), 420.0) * 9.0 + pow(max(dot(r, uSun), 0.0), 60.0) * 0.22);
         vec3 body = vec3(0.022, 0.070, 0.078) * (0.15 + 0.85 * uDay);
         float murk = mix(uMurk, 0.86, smoothstep(6.0, 40.0, far) * step(0.2, uMurk));
-        float foam = smoothstep(0.42, 0.0, vBank) * smoothstep(0.46, 0.66, flowing(vAt.xz * 1.6, uFlow, uTime));
+        float foam = (1.0 - smoothstep(0.0, 0.42, vBank)) * smoothstep(0.46, 0.66, flowing(vAt.xz * 1.6, uFlow, uTime));
         vec3 c = mix(body, sky, mirror) + glint;
         float a = clamp(mirror + (1.0 - mirror) * murk + max(glint.r, 0.0), 0.0, 1.0);
         c = mix(c, vec3(0.86, 0.90, 0.90) * (0.12 + 0.88 * uDay), foam * 0.55); a = max(a, foam * 0.6);
@@ -176,7 +171,7 @@ function surfaceMaterial(body: Body) {
         #include <fog_fragment>
       }`,
   });
-  Object.assign(m.uniforms, waterLight, { uTime: windTime });
+  Object.assign(m.uniforms, sceneLight, { uTime: windTime });
   return m;
 }
 
@@ -214,7 +209,7 @@ function fallingSheet(o: { x: number; z: number; out: Pt; half: number; back: nu
         float strands = wv(vec2(x * 7.0, run * 1.5)) * 0.55 + wv(vec2(x * 17.0 + 4.0, run * 2.6)) * 0.45;
         float torn = wv(vec2(x * 3.0, run * 0.8 + 7.0));
         float white = smoothstep(0.22, 0.62, strands + fall * 0.25) * smoothstep(0.6, 1.0, vS.y) ;
-        float edge = smoothstep(1.0, 0.86 - 0.16 * torn * fall, abs(vS.x));
+        float edge = 1.0 - smoothstep(0.86 - 0.16 * torn * fall, 1.0, abs(vS.x));
         vec3 c = mix(mix(vec3(0.03, 0.13, 0.13), uSky, 0.35), vec3(0.93, 0.97, 1.0), white) * (0.14 + 0.86 * uDay);
         float a = edge * mix(0.6, 0.97, white) * smoothstep(0.0, 0.15, vS.y) * (1.0 - 0.45 * fall * (1.0 - strands));
         gl_FragColor = vec4(c, a);
@@ -223,7 +218,7 @@ function fallingSheet(o: { x: number; z: number; out: Pt; half: number; back: nu
         #include <fog_fragment>
       }`,
   });
-  Object.assign(m.uniforms, waterLight, { uTime: windTime });
+  Object.assign(m.uniforms, sceneLight, { uTime: windTime });
   const mesh = new THREE.Mesh(g, m);
   mesh.renderOrder = 3;
   return mesh;
@@ -243,7 +238,7 @@ function mist(points: { x: number; y: number; z: number; size: number; rise: num
       #include <fog_pars_vertex>
       void main() {
         float k = fract(uTime * (0.10 + 0.06 * aHow.w) + aHow.w * 7.0);
-        vQ = position.xy; vA = aHow.z * smoothstep(0.0, 0.2, k) * smoothstep(1.0, 0.4, k);
+        vQ = position.xy; vA = aHow.z * smoothstep(0.0, 0.2, k) * (1.0 - smoothstep(0.4, 1.0, k));
         vec3 at = aAt + vec3(sin(aHow.w * 40.0 + k * 2.0) * 0.4 * k, aHow.y * k, 0.25 * k);
         vec4 mvPosition = viewMatrix * vec4(at, 1.0);
         mvPosition.xy += position.xy * aHow.x * (0.5 + k);
@@ -261,7 +256,7 @@ function mist(points: { x: number; y: number; z: number; size: number; rise: num
         #include <fog_fragment>
       }`,
   });
-  Object.assign(m.uniforms, waterLight, { uTime: windTime });
+  Object.assign(m.uniforms, sceneLight, { uTime: windTime });
   const mesh = new THREE.Mesh(g, m);
   mesh.frustumCulled = false;
   mesh.renderOrder = 4;
@@ -326,7 +321,7 @@ function fishes(body: Body, n: number) {
         #include <colorspace_fragment>
       }`,
   });
-  Object.assign(m.uniforms, waterLight, { uTime: windTime });
+  Object.assign(m.uniforms, sceneLight, { uTime: windTime });
   const mesh = new THREE.Mesh(g, m);
   mesh.frustumCulled = false;
   return mesh;

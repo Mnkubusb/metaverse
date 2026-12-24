@@ -12,7 +12,7 @@ const root = path.join(here, "..", "..", "..");
 const lib = path.join(here, "..", "lib");
 const outDir = mkdtempSync(path.join(tmpdir(), "world3d-test-"));
 const entry = path.join(outDir, "entry.ts"), out = path.join(outDir, "world3d.mjs");
-const PURE = ["plan", "mask", "flow", "sdf", "branches", "temple", "walkers", "landmarks", "water", "foliage", "stonework"];
+const PURE = ["plan", "mask", "flow", "sdf", "branches", "temple", "walkers", "landmarks", "water", "foliage", "stonework", "lanterns", "light", "materials", "clouds", "post"];
 let passed = 0, failed = 0;
 function check(name, fn) {
   try { fn(); passed++; console.log(`ok ${name}`); }
@@ -21,14 +21,11 @@ function check(name, fn) {
 
 const m = {};
 try {
-  for (const name of PURE) {
-    try {
-      writeFileSync(entry, `export * from ${JSON.stringify(path.join(lib, "world3d", name))};\n`);
-      execFileSync(path.join(root, "apps/http/node_modules/.bin/esbuild"),
-        [entry, "--bundle", "--format=esm", "--platform=node", `--outfile=${out}`, "--log-level=silent"], { stdio: "ignore" });
-      Object.assign(m, await import(`${pathToFileURL(out)}?${name}`));
-    } catch { /* a missing module: its tests below fail one by one */ }
-  }
+  // (one bundle, so modules that share something share it here too; a module that doesn't build stops the run)
+  writeFileSync(entry, PURE.map((name) => `export * from ${JSON.stringify(path.join(lib, "world3d", name))};\n`).join("") + `export * as THREE from ${JSON.stringify(path.join(root, "apps/web/node_modules/three"))};\n`);
+  execFileSync(path.join(root, "apps/http/node_modules/.bin/esbuild"),
+    [entry, "--bundle", "--format=esm", "--platform=node", `--outfile=${out}`, "--log-level=error"]);
+  Object.assign(m, await import(pathToFileURL(out)));
   // the browser's own collision rules, to compare the 3D solids with
   execFileSync(path.join(root, "apps/http/node_modules/.bin/esbuild"),
     [path.join(lib, "collision.ts"), "--bundle", "--format=esm", `--outfile=${out}`, "--log-level=silent"]);
@@ -403,6 +400,91 @@ check("ivy: hangs on the outside of the wall, below the roof, clear of the door"
   assert.ok(some > 3);
 });
 check("ivy: none on a hut with no long wall", () => assert.equal(m.ivyGeometry(box(0, 0, 2, 2), 2.6, 1), null));
+
+// ------------------------------------------------------------ light, materials and buffers
+check("petals and everything wet dim with the same daylight", () => {
+  const petals = m.fallingPetals([{ x: 1, z: 1, height: 2, colour: 0xffffff }], 3);
+  assert.equal(petals.material.uniforms.uDay, m.sceneLight.uDay);
+  assert.equal(m.fallingPetals([], 3), null);
+});
+check("flags of different sizes get their own shader, equal ones share it", () => {
+  const key = (w, h) => { let k; m.buildFlag(new m.THREE.Vector3(), w, h, {}, 1, 2).group.traverse((o) => { if (o.geometry?.type === "PlaneGeometry") k = o.material.customProgramCacheKey(); }); return k; };
+  assert.notEqual(key(1.1, 0.6), key(0.6, 0.32));
+  assert.equal(key(1.1, 0.6), key(1.1, 0.6));
+});
+check("a see-through twin goes when its material does", () => {
+  const mats = new m.Materials(1), wall = new m.THREE.MeshStandardMaterial(), ghost = mats.ghost(wall);
+  let gone = 0;
+  ghost.addEventListener("dispose", () => gone++);
+  assert.equal(mats.ghost(wall), ghost);
+  wall.dispose();
+  assert.equal(gone, 1);
+  assert.notEqual(mats.ghost(wall), ghost); // asked for again: a fresh one, not the disposed one
+});
+check("costly shapes are worked out once: the cliff, the statue, the clouds, the strollers", () => {
+  const plot = m.landmarksFor(scene("kanan-pendari-zoo")).cliff;
+  assert.equal(m.cliffMesh({ ...plot }, 7).position, m.cliffMesh({ ...plot }, 7).position);
+  assert.notEqual(m.cliffMesh({ ...plot }, 8).position, m.cliffMesh({ ...plot }, 7).position);
+  const figure = () => { let a; m.buildStatue(0, 0, []).traverse((o) => { if (o.geometry?.index?.count > 3000) a = o.geometry.attributes.position.array; }); return a; };
+  assert.ok(figure());
+  assert.equal(figure(), figure());
+  assert.equal(m.puffs(), m.puffs());
+  const s = scene("gec-bilaspur-campus"), eight = m.planWalkers(s, 8);
+  m.planWalkers(s, 2).forEach((w, i) => assert.equal(w, eight[i]));
+});
+check("effect plan: no film pipeline where the graphics card can't draw into bright pictures", () => {
+  const p = m.effectPlan({ ...day, hdr: false });
+  assert.ok(!p.post && !p.clouds && !p.ao && !p.softShadows);
+  assert.ok(m.effectPlan({ ...day, hdr: true }).post);
+});
+check("shaders: smoothstep is never given its edges backwards (undefined in GLSL)", () => {
+  for (const f of readdirSync(path.join(lib, "world3d"))) {
+    for (const [all, a, b] of readFileSync(path.join(lib, "world3d", f), "utf8").matchAll(/smoothstep\(\s*(-?[\d.]+),\s*(-?[\d.]+)/g)) assert.ok(Number(a) < Number(b), `${f}: ${all}`);
+  }
+});
+check("temple: nothing is built on the floor where people walk up to its door", () => {
+  const s = scene("ratanpur-mahamaya"), t = m.landmarksFor(s).temple, ok = reachable(s.id), parts = m.deriveTemple(t);
+  let tiles = 0;
+  for (let x = Math.floor(t.x0); x < t.x1; x++) for (let z = Math.floor(t.z0); z < t.z1; z++) {
+    if (!ok(x, z)) continue;
+    tiles++;
+    for (const p of parts) assert.ok(p.y > 1.2 || Math.abs(x + 0.5 - p.x) >= p.w / 2 || Math.abs(z + 0.5 - p.z) >= p.d / 2, `${p.shape} ${p.mat} at ${x},${z}`);
+  }
+  assert.ok(tiles > 0);
+});
+
+/** Stands in for the renderer: remembers what it was asked, draws nothing. */
+const stub = (w = 400, h = 200) => ({ w, h, target: null, autoClear: true, shadowMap: { autoUpdate: true }, drawn: 0, getDrawingBufferSize(v) { return v.set(this.w, this.h); }, setRenderTarget(t) { this.target = t; }, render() { this.drawn++; if (this.drawn === this.failAt) throw new Error("lost"); } });
+const film = (r) => { const f = new m.FilmPipeline(r), cam = new m.THREE.PerspectiveCamera(); return { f, go: (plan) => f.render(new m.THREE.Scene(), cam, plan, { time: 0, sun: new m.THREE.Vector2(), beams: 1, beamTint: new m.THREE.Color(), warm: 1, bloom: 1 }) }; };
+check("film pipeline: buffers are kept while nothing changes, replaced and freed when the size or antialiasing does", () => {
+  const r = stub(), { f } = film(r), plan = m.effectPlan(day), a = f.target(plan);
+  let freed = 0;
+  a.addEventListener("dispose", () => freed++);
+  assert.equal(f.target({ ...plan }), a);
+  r.w = 500;
+  const b = f.target(plan);
+  assert.ok(b !== a && b.width === 500 && freed === 1);
+  assert.notEqual(f.target({ ...plan, samples: 4 }), b);
+});
+check("film pipeline: a canvas with no size yet still gets a valid buffer", () => {
+  const t = film(stub(0, 0)).f.target(m.effectPlan(day));
+  assert.ok(t.width >= 1 && t.height >= 1);
+});
+check("film pipeline: leaves the renderer as it found it, even if drawing fails", () => {
+  for (const failAt of [0, 1, 6]) {
+    const r = Object.assign(stub(), { failAt }), { go } = film(r);
+    if (failAt) assert.throws(() => go(m.effectPlan(day)), /lost/); else go(m.effectPlan(day));
+    assert.equal(r.target, null); assert.equal(r.autoClear, true); assert.equal(r.shadowMap.autoUpdate, true);
+  }
+});
+check("film pipeline: released (a room, a slow machine) it frees everything and can start again", () => {
+  const r = stub(), { f, go } = film(r), plan = m.effectPlan(day), t = f.target(plan);
+  let freed = 0;
+  t.addEventListener("dispose", () => freed++); t.depthTexture.addEventListener("dispose", () => freed++);
+  f.release(); f.release();
+  assert.equal(freed, 2);
+  go(plan); f.dispose(); f.dispose();
+});
 
 console.log(`${passed} checks passed${failed ? `, ${failed} FAILED` : ""}`);
 if (failed) process.exitCode = 1;

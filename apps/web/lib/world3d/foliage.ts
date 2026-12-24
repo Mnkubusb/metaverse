@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { growTree } from './branches';
 import { Pt, hash2, openRing, signedArea } from './geometry';
+import { sceneLight } from './light';
 import type { GroundMask } from './mask';
 import { stream } from './noise';
 
@@ -197,12 +198,12 @@ export function fallingPetals(trees: Shedding[], each: number) {
   g.setAttribute('aTint', new THREE.InstancedBufferAttribute(tint, 3));
   g.instanceCount = n;
   const m = new THREE.ShaderMaterial({
-    uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { uDay: { value: 1 } }]), fog: true, side: THREE.DoubleSide,
+    uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, {}]), fog: true, side: THREE.DoubleSide,
     vertexShader: `
       attribute vec4 aFrom; attribute vec3 aTint; uniform float uTime; varying vec3 vTint;
       #include <fog_pars_vertex>
       void main() {
-        float k = fract(uTime * (0.05 + 0.03 * fract(aFrom.w * 7.0)) + aFrom.w), fall = min(1.0, k * 1.35), s = 0.03 * smoothstep(0.0, 0.04, k) * smoothstep(1.0, 0.96, k);
+        float k = fract(uTime * (0.05 + 0.03 * fract(aFrom.w * 7.0)) + aFrom.w), fall = min(1.0, k * 1.35), s = 0.03 * smoothstep(0.0, 0.04, k) * (1.0 - smoothstep(0.96, 1.0, k));
         float w = aFrom.w * 40.0, moving = 1.0 - step(1.0, fall), spin = fall * 14.0 + w;
         vec3 p = position * s;
         p.yz = mat2(cos(spin), sin(spin), -sin(spin), cos(spin)) * p.yz * vec2(1.0) * moving + p.yz * (1.0 - moving);
@@ -222,7 +223,7 @@ export function fallingPetals(trees: Shedding[], each: number) {
         #include <fog_fragment>
       }`,
   });
-  m.uniforms.uTime = windTime;
+  Object.assign(m.uniforms, { uTime: windTime, uDay: sceneLight.uDay });
   const mesh = new THREE.Mesh(g, m);
   mesh.frustumCulled = false;
   return mesh;
@@ -278,7 +279,7 @@ export class Grass {
         if (root.x < 0.0 || root.y < 0.0 || root.x > uMap.x || root.y > uMap.y) tall = 1.0;
         float away = length(root - uAt) / (uSide * ${Grass.GAP} * 0.5);
         float patchy = 0.55 + 0.45 * sin(root.x * 0.55 + sin(root.y * 0.4) * 1.7) * cos(root.y * 0.47);
-        float size = step(0.12, tall) * tall * smoothstep(1.0, 0.72, away) * (0.085 + 0.13 * patchy * r.x);
+        float size = step(0.12, tall) * tall * (1.0 - smoothstep(0.72, 1.0, away)) * (0.085 + 0.13 * patchy * r.x);
         float turn = r.y * 6.283;
         mat2 spin = mat2(cos(turn), sin(turn), -sin(turn), cos(turn));
         vec3 transformed = vec3(position.x, position.y * size, position.z) * vec3(step(0.001, size), 1.0, step(0.001, size));
@@ -286,8 +287,8 @@ export class Grass {
         float gust = sin(uTime * 1.6 + root.x * 0.5 + root.y * 0.32) + 0.5 * sin(uTime * 3.7 + root.x * 1.3);
         transformed.xz += vec2(0.8, 0.45) * gust * 0.22 * position.y * position.y * size;
         vec2 from = root - uFeet.xz; float near = length(from);           // parts round the player's feet
-        transformed.xz += from / max(near, 0.05) * smoothstep(0.5, 0.05, near) * 0.14 * position.y;
-        transformed.y *= 1.0 - 0.6 * smoothstep(0.42, 0.05, near);
+        transformed.xz += from / max(near, 0.05) * (1.0 - smoothstep(0.05, 0.5, near)) * 0.14 * position.y;
+        transformed.y *= 1.0 - 0.6 * (1.0 - smoothstep(0.05, 0.42, near));
         transformed.xz += root;
         float dry = 0.5 + 0.5 * sin(root.x * 0.21 + 1.3 * sin(root.y * 0.17));
         vGrass = mix(mix(vec3(0.055, 0.105, 0.018), vec3(0.10, 0.115, 0.03), dry), mix(vec3(0.19, 0.30, 0.055), vec3(0.36, 0.34, 0.11), dry), position.y) * (0.8 + 0.4 * r.y);`);

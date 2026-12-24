@@ -90,6 +90,9 @@ export class Materials {
       g.opacity = 0.22;
       g.depthWrite = false;
       this.cache.set(key, g);
+      // a material made for one world goes with it, and so must its twin
+      const twin = g, drop = () => { m.removeEventListener('dispose', drop); this.cache.delete(key); twin.dispose(); };
+      m.addEventListener('dispose', drop);
     }
     return g;
   }

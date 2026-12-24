@@ -65,6 +65,7 @@ export function buildFlag(at: THREE.Vector3, w: number, h: number, look: { map?:
       .replace('#include <begin_vertex>', `vec3 transformed = position;
         transformed.z += sin(ph) * k * ${(w * 0.13).toFixed(3)}; transformed.y -= k * k * ${(h * 0.16).toFixed(3)}; transformed.x -= k * ${(w * 0.05).toFixed(3)} * (1.0 + sin(uTime * 2.3));`);
   };
+  m.customProgramCacheKey = () => `flag${w},${h}`; // the size is written into the shader
   const group = new THREE.Group(), cloth = new THREE.Mesh(g, m), stick = new THREE.CylinderGeometry(0.022, 0.028, pole, 6), wood = new THREE.MeshStandardMaterial({ color: 0xd8d8d2, roughness: 0.4, metalness: 0.5 });
   const staff = new THREE.Mesh(stick, wood);
   staff.position.y = pole / 2;

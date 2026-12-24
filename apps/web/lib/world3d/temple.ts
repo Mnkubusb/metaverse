@@ -7,13 +7,22 @@ export interface Part { shape: string; mat: string; x: number; y: number; z: num
 
 const FLOOR = 0.24, COLUMN_H = 1.5, DOORWAY = 1.05;
 
+/** How far the approach to the door is cut into the floor: visitors walk up to it at ground level. */
+const APPROACH = 1.05;
+/** A layer of floor, `margin` inside the plot, open in front of the door. */
+const slab = (p: Part, margin: number): Part[] => {
+  const cut = APPROACH - margin, front = p.z + p.d / 2, x0 = p.x - p.w / 2, x1 = p.x + p.w / 2, a = p.door! - DOORWAY, b = p.door! + DOORWAY;
+  const side = (l: number, r: number): Part => ({ ...p, x: (l + r) / 2, w: r - l, z: front - cut / 2, d: cut });
+  return [{ ...p, z: p.z - cut / 2, d: p.d - cut }, side(x0, a), side(b, x1)].filter((q) => q.w > 0);
+};
+
 type Rule = (p: Part) => Part[];
 const RULES: Record<string, Rule> = {
   plot: (p) => {
     const hallD = p.d * 0.62, back = p.z - p.d / 2;
     return [
-      { ...p, shape: 'box', mat: 'plinth', h: FLOOR * 0.55 },
-      { ...p, shape: 'box', mat: 'marble', y: FLOOR * 0.55, h: FLOOR * 0.45, w: p.w - 0.3, d: p.d - 0.3 },
+      ...slab({ ...p, shape: 'box', mat: 'plinth', h: FLOOR * 0.55 }, 0),
+      ...slab({ ...p, shape: 'box', mat: 'marble', y: FLOOR * 0.55, h: FLOOR * 0.45, w: p.w - 0.3, d: p.d - 0.3 }, 0.15),
       { ...p, shape: 'hall', z: p.z + p.d / 2 - hallD / 2, d: hallD, y: FLOOR, h: COLUMN_H },
       { ...p, shape: 'shrine', z: back + (p.d - hallD) / 2 + 0.5, d: p.d - hallD, y: FLOOR, h: COLUMN_H },
     ];

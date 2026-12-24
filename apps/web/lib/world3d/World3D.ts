@@ -15,7 +15,7 @@ import { installSoftShadows, softness } from './softShadows';
 import { releaseStonework } from './stonework';
 import type { ActorView, PlacedElement, SceneData } from './types';
 import { Walker, planWalkers, walkerAt } from './walkers';
-import { waterLight } from './water';
+import { sceneLight } from './light';
 
 const SUN_DIR = new THREE.Vector3(-0.52, 0.74, 0.43).normalize(); // mid-afternoon, from the south-west
 const MOON_DIR = new THREE.Vector3(0.38, 0.8, 0.46).normalize();
@@ -83,6 +83,8 @@ export class World3D {
   private indoors = false;
   private plan: EffectPlan = effectPlan({ quality: 0, indoors: true, night: false });
   private film: FilmPipeline;
+  private hdr: boolean;
+  private planned: { world: BuiltWorld | null; key: string } | null = null;
   private clouds = new Clouds();
   private grass: Grass | null = null;
   private walkers: Walker[] = [];
@@ -103,6 +105,8 @@ export class World3D {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.film = new FilmPipeline(this.renderer);
+    const can = this.renderer.extensions;
+    this.hdr = can.has('EXT_color_buffer_float') || can.has('EXT_color_buffer_half_float');
     this.mats = new Materials(Math.min(8, this.renderer.capabilities.getMaxAnisotropy()));
 
     // sky, and the same sky as the light that fills shadows and shows in glass
@@ -187,6 +191,7 @@ export class World3D {
     }
     this.setIndoors(false);
     this.applyClock();
+    this.lastClock = performance.now();
   }
 
   /** One room of a building. */
@@ -254,14 +259,17 @@ export class World3D {
 
   /** Turns effects on or off for where we are, the time of day and what this machine can manage. */
   private replan() {
-    const plan = effectPlan({ quality: this.quality, indoors: this.indoors, night: this.night, backdrop: this.pitchOverride !== null });
+    const plan = effectPlan({ quality: this.quality, indoors: this.indoors, night: this.night, backdrop: this.pitchOverride !== null, hdr: this.hdr });
+    const key = JSON.stringify(plan);
+    if (this.planned?.world === this.world && this.planned.key === key) return; // (asked every couple of minutes)
+    if (plan.post !== this.plan.post) this.compiledParts = -1; // the film pipeline's shaders differ from the plain canvas's
+    this.planned = { world: this.world, key };
     this.plan = plan;
     if (!plan.post) this.film.release();
     this.clouds.steps = plan.clouds;
     if (this.grass) this.grass.side = plan.grass;
     if (this.world?.petals) this.world.petals.visible = plan.petals;
     this.walkers = this.data && plan.walkers ? planWalkers(this.data, plan.walkers) : [];
-    this.compiledParts = -1; // shaders differ between the film pipeline and the plain canvas
   }
 
   /** Compiles for whatever the next frame is drawn into. */
@@ -327,11 +335,11 @@ export class World3D {
     if (this.world?.lampGlow) this.world.lampGlow.visible = this.night;
     this.world?.night?.(this.night);
     const bright = this.night ? 0.1 : 0.75 + 0.25 * THREE.MathUtils.smoothstep(day, 0.05, 0.5), c = this.clouds.mesh.material.uniforms;
-    waterLight.uSun.value.copy(this.outdoorSun);
-    waterLight.uSunColour.value.copy(this.sun.color).multiplyScalar(this.night ? 0.35 : 1.6);
-    waterLight.uHorizon.value.copy(this.fog.color).multiplyScalar(this.night ? 1.5 : 1);
-    waterLight.uSky.value.setHex(this.night ? 0x101c38 : 0x4f86c4).lerp(this.fog.color, this.night ? 0 : (1 - bright) * 1.6);
-    waterLight.uDay.value = bright;
+    sceneLight.uSun.value.copy(this.outdoorSun);
+    sceneLight.uSunColour.value.copy(this.sun.color).multiplyScalar(this.night ? 0.35 : 1.6);
+    sceneLight.uHorizon.value.copy(this.fog.color).multiplyScalar(this.night ? 1.5 : 1);
+    sceneLight.uSky.value.setHex(this.night ? 0x101c38 : 0x4f86c4).lerp(this.fog.color, this.night ? 0 : (1 - bright) * 1.6);
+    sceneLight.uDay.value = bright;
     c.uSun!.value.copy(this.outdoorSun);
     c.uLight!.value.copy(this.sun.color).multiplyScalar(this.night ? 0.10 : 1.25);
     c.uShade!.value.copy(this.hemi.color).multiplyScalar(this.night ? 0.05 : 0.7);
@@ -568,6 +576,8 @@ export class World3D {
     if (parts !== this.compiledParts && this.world) {
       this.compiledParts = parts;
       this.compile(this.world.group);
+      if (this.grass?.mesh.visible) this.compile(this.grass.mesh);
+      if (this.clouds.mesh.visible) this.compile(this.clouds.mesh);
     }
     this.cullBeyondFog();
     this.grass?.update(this.tmp.set(this.focus.x - Math.sin(this.yaw) * 7, 0, this.focus.z - Math.cos(this.yaw) * 7), this.focus);
@@ -602,7 +612,7 @@ export class World3D {
     }
   }
 
-  /** Half a minute of grace after loading, then: sharper shadows and full resolution only if frames stay quick. */
+  /** A second or two of grace after loading, then: sharper shadows and full resolution only if frames stay quick. */
   private tuneQuality(dt: number) {
     if (++this.frames < 90 || this.quality === 0) return;
     // under about 45 frames a second for most of a second: step the picture quality down

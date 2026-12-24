@@ -30,9 +30,18 @@ function occupied(scene: SceneData) {
   return (x: number, y: number) => x < 1 || y < 1 || x >= W - 1 || y >= H - 1 || busy[y * W + x] === 1;
 }
 
-/** Up to `n` strollers on the paths and pavements nearest the place people arrive. */
+const MOST = 8;
+const planned = new WeakMap<SceneData, Walker[]>();
+
+/** Up to `n` strollers (8 at most) on the paths and pavements nearest the place people arrive. */
 export function planWalkers(scene: SceneData, n: number): Walker[] {
   if (n <= 0) return [];
+  let all = planned.get(scene);
+  if (!all) planned.set(scene, all = findWalks(scene));
+  return all.slice(0, n);
+}
+
+function findWalks(scene: SceneData): Walker[] {
   const busy = occupied(scene), runs: { path: Pt[]; far: number }[] = [];
   for (const f of scene.features) {
     if (f.k !== 'road' && f.k !== 'trail') continue;
@@ -63,7 +72,7 @@ export function planWalkers(scene: SceneData, n: number): Walker[] {
     }
   }
   runs.sort((a, b) => a.far - b.far);
-  return runs.slice(0, n).map((r, i) => ({
+  return runs.slice(0, MOST).map((r, i) => ({
     id: `passer-by:${i}`, avatar: `/avatars/${LOOKS[i % LOOKS.length]}.png`,
     path: r.path, length: (r.path.length - 1) * STEP, start: ((i * 7.3) % 1) * r.path.length, speed: 0.85 + ((i * 0.37) % 1) * 0.4,
   }));

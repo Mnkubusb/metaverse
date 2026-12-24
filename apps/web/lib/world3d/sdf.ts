@@ -68,8 +68,17 @@ export interface Cliff extends FieldMesh { fall: { x: number; half: number; top:
 
 const FOOT = -1.1; // the rock goes on below the water
 
-/** A craggy rock face along the plot, facing south, with a channel for a waterfall. */
+const carved = new Map<string, Cliff>();
+
+/** A craggy rock face along the plot, facing south, with a channel for a waterfall. Carved once, then kept. */
 export function cliffMesh(plot: CliffPlot, seed: number): Cliff {
+  const { x0, z0, x1, z1, height, notch } = plot, key = [x0, z0, x1, z1, height, notch, seed].join();
+  let cliff = carved.get(key);
+  if (!cliff) carved.set(key, cliff = carve(plot, seed));
+  return cliff;
+}
+
+function carve(plot: CliffPlot, seed: number): Cliff {
   const { x0, x1, z0, z1, height, notch } = plot;
   const depth = z1 - z0, lip = height * 0.74, half = 0.8;
   const lumps: { x: number; z: number; hx: number; hy: number; hz: number }[] = [];

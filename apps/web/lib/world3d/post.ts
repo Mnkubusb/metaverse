@@ -45,7 +45,7 @@ export class FilmPipeline {
             vec2 o = vec2(cos(a) * uTexel.x / uTexel.y, sin(a)) * radius * sqrt(f);
             vec3 v = at(vUv + o) - p;
             float len = length(v);
-            sum += max(0.0, dot(n, v / max(len, 1e-4)) - 0.12) * smoothstep(1.1, 0.3, len);
+            sum += max(0.0, dot(n, v / max(len, 1e-4)) - 0.12) * (1.0 - smoothstep(0.3, 1.1, len));
           }
           float ao = clamp(1.0 - sum / 12.0 * 2.1, 0.0, 1.0);
           gl_FragColor = vec4(vec3(mix(ao, 1.0, smoothstep(35.0, 60.0, -p.z))), 1.0);
@@ -158,29 +158,34 @@ export class FilmPipeline {
 
   render(world: THREE.Scene, camera: THREE.PerspectiveCamera, plan: EffectPlan, o: { time: number; sun: THREE.Vector2; beams: number; beamTint: THREE.Color; warm: number; bloom: number }) {
     const main = this.target(plan), r = this.renderer, auto = r.autoClear, shadows = r.shadowMap.autoUpdate;
-    r.setRenderTarget(main);
-    r.render(world, camera);
-    r.shadowMap.autoUpdate = false;
-    const depth = main.depthTexture, texel = (t: { width: number; height: number }) => new THREE.Vector2(1 / t.width, 1 / t.height);
-    if (plan.ao) {
-      const [a, b] = this.ao!;
-      this.pass('ao', a, { tDepth: depth, uInv: camera.projectionMatrixInverse, uProj: camera.projectionMatrix, uTexel: texel(main) });
-      this.pass('blur', b, { tAO: a.texture, tDepth: depth, uTexel: texel(a), uNear: camera.near, uFar: camera.far });
-    }
-    if (plan.bloom) {
-      let from: THREE.WebGLRenderTarget = main;
-      this.mips.forEach((m, i) => { this.pass('down', m, { tMap: from.texture, uTexel: texel(from), uFirst: i ? 0 : 1 }); from = m; });
-      r.autoClear = false;
-      for (let i = LEVELS - 1; i > 0; i--) this.pass('up', this.mips[i - 1]!, { tMap: this.mips[i]!.texture, uTexel: texel(this.mips[i]!) });
+    try {
+      r.setRenderTarget(main);
+      r.render(world, camera);
+      r.shadowMap.autoUpdate = false;
+      const depth = main.depthTexture, texel = (t: { width: number; height: number }) => new THREE.Vector2(1 / t.width, 1 / t.height);
+      if (plan.ao) {
+        const [a, b] = this.ao!;
+        this.pass('ao', a, { tDepth: depth, uInv: camera.projectionMatrixInverse, uProj: camera.projectionMatrix, uTexel: texel(main) });
+        this.pass('blur', b, { tAO: a.texture, tDepth: depth, uTexel: texel(a), uNear: camera.near, uFar: camera.far });
+      }
+      if (plan.bloom) {
+        let from: THREE.WebGLRenderTarget = main;
+        this.mips.forEach((m, i) => { this.pass('down', m, { tMap: from.texture, uTexel: texel(from), uFirst: i ? 0 : 1 }); from = m; });
+        r.autoClear = false;
+        for (let i = LEVELS - 1; i > 0; i--) this.pass('up', this.mips[i - 1]!, { tMap: this.mips[i]!.texture, uTexel: texel(this.mips[i]!) });
+        r.autoClear = auto;
+      }
+      const beams = plan.rays ? o.beams : 0;
+      if (beams > 0) this.pass('beams', this.beams!, { tMap: main.texture, tDepth: depth, uSun: o.sun, uAspect: camera.aspect });
+      this.pass('final', null, {
+        tMap: main.texture, tAO: this.ao![1].texture, tBloom: this.mips[0]!.texture, tBeams: this.beams!.texture,
+        uAO: plan.ao ? 0.9 : 0, uBloom: plan.bloom ? o.bloom : 0, uBeams: beams, uBeamTint: o.beamTint, uTime: o.time, uWarm: o.warm,
+      });
+    } finally { // also when the context is lost half way
+      r.setRenderTarget(null);
       r.autoClear = auto;
+      r.shadowMap.autoUpdate = shadows;
     }
-    const beams = plan.rays ? o.beams : 0;
-    if (beams > 0) this.pass('beams', this.beams!, { tMap: main.texture, tDepth: depth, uSun: o.sun, uAspect: camera.aspect });
-    this.pass('final', null, {
-      tMap: main.texture, tAO: this.ao![1].texture, tBloom: this.mips[0]!.texture, tBeams: this.beams!.texture,
-      uAO: plan.ao ? 0.9 : 0, uBloom: plan.bloom ? o.bloom : 0, uBeams: beams, uBeamTint: o.beamTint, uTime: o.time, uWarm: o.warm,
-    });
-    r.shadowMap.autoUpdate = shadows;
   }
 
   private free() {

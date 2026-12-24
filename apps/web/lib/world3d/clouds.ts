@@ -4,7 +4,9 @@ import { hash2 } from './noise';
 const N = 32;
 
 /** Puffs that tile in all three directions: 1 at the middle of a puff, 0 between them, at three sizes. */
-function puffs() {
+let made: Uint8Array | null = null;
+export function puffs() {
+  if (made) return made;
   const cell = (n: number, seed: number) => {
     const at = (x: number, y: number, z: number, k: number) => hash2(((x % n) + n) % n + (((y % n) + n) % n) * 57, ((z % n) + n) % n, seed + k);
     return (x: number, y: number, z: number) => {
@@ -23,7 +25,11 @@ function puffs() {
   for (let z = 0, i = 0; z < N; z++) for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
     data[i++] = Math.min(255, (big(x, y, z) * 0.6 + mid(x, y, z) * 0.28 + small(x, y, z) * 0.16) * 255);
   }
-  const t = new THREE.Data3DTexture(data, N, N, N);
+  return made = data;
+}
+
+function noiseTexture() {
+  const t = new THREE.Data3DTexture(puffs(), N, N, N);
   t.format = THREE.RedFormat;
   t.minFilter = t.magFilter = THREE.LinearFilter;
   t.wrapS = t.wrapT = t.wrapR = THREE.RepeatWrapping;
@@ -35,12 +41,12 @@ function puffs() {
 /** A layer of real, lit clouds: each pixel of sky marches through a slab of 3D noise. */
 export class Clouds {
   readonly mesh: THREE.Mesh<THREE.SphereGeometry, THREE.ShaderMaterial>;
-  private noise = puffs();
+  private noise: THREE.Data3DTexture | null = null;
 
   constructor() {
     const material = new THREE.ShaderMaterial({
       uniforms: {
-        tNoise: { value: this.noise }, uTime: { value: 0 }, uSun: { value: new THREE.Vector3(0, 1, 0) },
+        tNoise: { value: null as THREE.Data3DTexture | null }, uTime: { value: 0 }, uSun: { value: new THREE.Vector3(0, 1, 0) },
         uLight: { value: new THREE.Color(1, 1, 1) }, uShade: { value: new THREE.Color(0.5, 0.6, 0.75) }, uHaze: { value: new THREE.Color() }, uCover: { value: 0.5 },
       },
       defines: { STEPS: 22 },
@@ -56,7 +62,7 @@ export class Clouds {
           float cover = smoothstep(uCover, uCover + 0.22, field + 0.18 * texture(tNoise, vec3(q.xz / 210.0, 0.7)).r);
           float shape = texture(tNoise, q / vec3(125.0, 105.0, 125.0)).r * 0.75 + texture(tNoise, q / 41.0 + 0.3).r * 0.32;
           // flat underneath, piled up and thinning out on top
-          float profile = smoothstep(0.0, 0.10, h) * smoothstep(1.0, 0.25, h);
+          float profile = smoothstep(0.0, 0.10, h) * (1.0 - smoothstep(0.25, 1.0, h));
           return clamp((shape * profile + cover * 0.62 - 0.72) * 3.0, 0.0, 1.0) * cover;
         }
         void main() {
@@ -97,11 +103,12 @@ export class Clouds {
   set steps(n: number) {
     const m = this.mesh.material;
     this.mesh.visible = n > 0;
+    if (n > 0 && !this.noise) this.noise = m.uniforms.tNoise!.value = noiseTexture(); // rooms never need it
     if (n > 0 && m.defines.STEPS !== n) { m.defines.STEPS = n; m.needsUpdate = true; }
   }
 
   dispose() {
-    this.noise.dispose();
+    this.noise?.dispose();
     this.mesh.geometry.dispose();
     this.mesh.material.dispose();
   }

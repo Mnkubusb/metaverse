@@ -25,10 +25,10 @@ const PLAIN: EffectPlan = { post: false, ao: false, bloom: false, rays: false, c
  * `quality` is World3D's step (2 best, 0 lowest). Rooms always use the plain renderer: a shared
  * screen has to show its own colours, not graded ones.
  */
-export function effectPlan(o: { quality: number; indoors: boolean; night: boolean; backdrop?: boolean }): EffectPlan {
+export function effectPlan(o: { quality: number; indoors: boolean; night: boolean; backdrop?: boolean; /** can this machine draw into high-dynamic-range pictures? */ hdr?: boolean }): EffectPlan {
   if (o.indoors) return { ...PLAIN };
   const walkers = o.backdrop ? 0 : [2, 4, 8][o.quality] ?? 0;
-  if (o.quality <= 0) return { ...PLAIN, walkers };
+  if (o.quality <= 0 || o.hdr === false) return { ...PLAIN, walkers };
   const best = o.quality >= 2;
   return {
     post: true, ao: best, bloom: true, rays: !o.night, clouds: best ? 22 : 12,

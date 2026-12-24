@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { MeshBuilder, hash2, noise2 } from './geometry';
 import type { Materials } from './materials';
-import { meshField } from './sdf';
+import { FieldMesh, meshField } from './sdf';
 import type { Part, Plot } from './temple';
 import { deriveTemple } from './temple';
 import type { SceneDoor } from './types';
@@ -95,9 +95,9 @@ function spire(b: MeshBuilder, p: Part) {
   const half = p.w / 2, plan: [number, number][] = [];
   const offs: [number, number][] = [[-1, 0.8], [-0.6, 0.8], [-0.6, 0.92], [-0.27, 0.92], [-0.27, 1.02], [0.27, 1.02], [0.27, 0.92], [0.6, 0.92], [0.6, 0.8]];
   for (let s = 0; s < 4; s++) for (const [u, v] of offs) {
-    const c = [1, 0, -1, 0][s]!, d = [0, 1, 0, -1][s]!, k = u === -1 ? 0.8 : 1;
+    const c = [1, 0, -1, 0][s]!, d = [0, 1, 0, -1][s]!;
     const uu = u === -1 ? -0.8 : u;
-    plan.push([uu * c - v * k / k * d, uu * d + v * c]);
+    plan.push([uu * c - v * d, uu * d + v * c]);
   }
   const levels = Math.max(10, Math.round(p.h / 0.2));
   const size = (t: number) => half * (1 - 0.72 * Math.pow(t, 2.1));
@@ -167,8 +167,11 @@ export function buildTemple(plot: Plot, door: SceneDoor, mats: Materials, dispos
   return { group, box: new THREE.Box3().setFromObject(group), peaks };
 }
 
-/** A robed saint in white marble on a carved pedestal, sculpted as a signed distance field. */
-export function buildStatue(x: number, z: number, disposables: { dispose(): void }[]) {
+let sculpted: FieldMesh | null = null;
+
+/** A robed saint, sculpted as a signed distance field (once: it takes a moment). */
+function saint() {
+  if (sculpted) return sculpted;
   const ball = (px: number, py: number, pz: number, cx: number, cy: number, cz: number, rx: number, ry: number, rz: number) => {
     const k = Math.hypot((px - cx) / rx, (py - cy) / ry, (pz - cz) / rz); return (k - 1) * Math.min(rx, ry, rz);
   };
@@ -178,7 +181,7 @@ export function buildStatue(x: number, z: number, disposables: { dispose(): void
     return Math.hypot(q[0]! - d[0]! * t, q[1]! - d[1]! * t, q[2]! - d[2]! * t) - r;
   };
   const melt = (a: number, c: number, k: number) => { const h = Math.max(k - Math.abs(a - c), 0) / k; return Math.min(a, c) - h * h * k * 0.25; };
-  const mesh = meshField((px, y, pz) => {
+  return sculpted = meshField((px, y, pz) => {
     const folds = Math.sin(Math.atan2(pz, px) * 13 + y * 2) * 0.014 * Math.min(1, Math.max(0, 1.05 - y));
     const robe = Math.max(Math.hypot(px, pz * 1.25) - (0.31 - y * 0.115) + folds, y - 1.05, -y);
     let d = melt(robe, ball(px, y, pz, 0, 1.02, 0, 0.27, 0.24, 0.17), 0.12);
@@ -189,6 +192,11 @@ export function buildStatue(x: number, z: number, disposables: { dispose(): void
     // turban with its wraps
     return Math.min(d, ball(px, y, pz, 0, 1.53, -0.01, 0.17, 0.1, 0.17) + Math.sin(y * 70 + px * 12) * 0.006);
   }, [-0.5, -0.05, -0.45], [0.5, 1.75, 0.45], 0.034);
+}
+
+/** The saint in white marble on a carved pedestal. */
+export function buildStatue(x: number, z: number, disposables: { dispose(): void }[]) {
+  const mesh = saint();
   const g = new THREE.BufferGeometry(), n = mesh.position.length / 3, uv = new Float32Array(n * 2);
   for (let i = 0; i < n; i++) { uv[i * 2] = mesh.position[i * 3]! + mesh.position[i * 3 + 2]!; uv[i * 2 + 1] = mesh.position[i * 3 + 1]!; }
   g.setAttribute('position', new THREE.BufferAttribute(mesh.position, 3));
