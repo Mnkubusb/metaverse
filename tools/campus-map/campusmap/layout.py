@@ -408,13 +408,20 @@ def place_props(lay, grid, features, rng, occupied=None, forest=True):
 
 
 def open_pockets(lay, least=40):
-    """Clearings of at least `least` tiles that single trees shut off get a way in: one tree goes."""
+    """Clearings of at least `least` tiles that single trees shut off get a way in: one tree goes.
+    Repeated, because a clearing may open only onto another one."""
+    while _open_pockets_once(lay, least):
+        pass
+
+
+def _open_pockets_once(lay, least):
     from .reach import _flood, blocked_tiles
     trees = {(p.x, p.y + lay.elements[p.key].height - 1): p for p in lay.placements
              if p.area == "main" and p.key in ("tree-a", "tree-b")}
     blocked, main = blocked_tiles(lay), _flood(lay)
     if not main:
-        return
+        return False
+    opened = False
     steps, seen = ((1, 0), (-1, 0), (0, 1), (0, -1)), set(main)
     for start in ((x, y) for y in range(lay.height) for x in range(lay.width)):
         if start in seen or start in blocked:
@@ -432,6 +439,8 @@ def open_pockets(lay, least=40):
         if len(pocket) >= least and gates:
             gate = trees[gates[len(gates) // 2]]
             lay.placements = [p for p in lay.placements if p is not gate]
+            opened = True
+    return opened
 
 
 def place_door_props(lay, grid, can, take):

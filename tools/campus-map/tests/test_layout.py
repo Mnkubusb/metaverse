@@ -329,3 +329,39 @@ def test_no_vehicle_stands_in_the_gate():
     kept = [p.key for p in lay.placements]
     assert "car-h-green" not in kept and "bike" not in kept
     assert "car-h-gray" in kept and "tree-a" in kept
+
+
+def test_a_clearing_behind_another_clearing_opens_too():
+    from campusmap import reach
+    # two rooms of trees side by side; the first scanned touches open ground nowhere a single tree wide
+    lay = layout.Layout(40, 40)
+    for x in range(5, 30):
+        for y in range(5, 16):
+            if x in (5, 29) or y in (5, 15) or x == 17:
+                lay.put("wall-a" if x < 17 else "tree-a", x, y if x < 17 else y - 1)
+    lay.spawn = (1, 1)
+    before = reach.reachable_count(lay)
+    layout.open_pockets(lay)
+    assert reach.reachable_count(lay) == before + 11 * 9 * 2 + 2  # both rooms and one tree out of each side
+    n = len(lay.placements)
+    layout.open_pockets(lay)
+    assert len(lay.placements) == n
+
+
+def test_the_campus_has_no_clearing_shut_off_by_one_tree():
+    import json, pathlib
+    path = pathlib.Path(__file__).resolve().parents[3] / "packages/db/prisma/maps/gec-bilaspur.json"
+    data = json.loads(path.read_text())
+    m, els = data["map"], {e["id"]: e for e in data["elements"]}
+    lay = layout.Layout(m["width"], m["height"])
+    for p in data["placements"]:
+        e = els[p["elementId"]]
+        if p.get("area", "main") == "main" and e["static"]:
+            key = p["elementId"].removeprefix("campus-")
+            lay.put(key, p["x"], p["y"], w=e["width"], h=e["height"], image_url=e["imageUrl"])
+            lay.elements[key].layer, lay.elements[key].static = e["layer"], True
+    lay.spawn = (m["spawnX"], m["spawnY"])
+    n = len(lay.placements)
+    assert n > 1000
+    layout.open_pockets(lay)
+    assert len(lay.placements) == n

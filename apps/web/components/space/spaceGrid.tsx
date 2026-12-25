@@ -1047,24 +1047,28 @@ const SpaceGrid = ({ id }: { id: string }) => {
       const mini = minimapRef.current;
       const full = backgroundRef.current;
       const bg = full && full.area === shownAreaRef.current ? full.mini : null;
-      if (!mini || !bg) return;
+      if (!mini) return;
       const dpr = window.devicePixelRatio || 1;
       const w = MINIMAP_W, h = Math.round(MINIMAP_W * dims.h / dims.w);
       const pw = Math.round(w * dpr), ph = Math.round(h * dpr);
       if (mini.width !== pw || mini.height !== ph) { mini.width = pw; mini.height = ph; }
       const m = mini.getContext("2d")!;
       m.setTransform(dpr, 0, 0, dpr, 0, 0);
-      // scale the background picture to the minimap's size once and reuse that
-      let small = miniBgRef.current;
-      if (!small || small.src !== bg || small.canvas.width !== pw) {
-        const c = document.createElement('canvas');
-        c.width = pw; c.height = ph;
-        const g = c.getContext('2d')!;
-        g.imageSmoothingEnabled = true;
-        g.drawImage(bg, 0, 0, c.width, c.height);
-        small = miniBgRef.current = { src: bg, canvas: c };
+      // until this area's picture is ready (3D starts without it): only the people, never the last area's map
+      m.clearRect(0, 0, w, h);
+      if (bg) {
+        // scale the background picture to the minimap's size once and reuse that
+        let small = miniBgRef.current;
+        if (!small || small.src !== bg || small.canvas.width !== pw) {
+          const c = document.createElement('canvas');
+          c.width = pw; c.height = ph;
+          const g = c.getContext('2d')!;
+          g.imageSmoothingEnabled = true;
+          g.drawImage(bg, 0, 0, c.width, c.height);
+          small = miniBgRef.current = { src: bg, canvas: c };
+        }
+        m.drawImage(small.canvas, 0, 0, w, h);
       }
-      m.drawImage(small.canvas, 0, 0, w, h);
       const sx = w / dims.w, sy = h / dims.h;
       for (const a of othersRef.current.values()) {
         m.fillStyle = "#f8fafc";
