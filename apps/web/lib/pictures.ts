@@ -17,7 +17,7 @@ export function pictureLoader(cache: Map<string, HTMLImageElement>, make: () => 
   };
 }
 
-/** Whether the waiting screen stays up. The 3D view outdoors draws only its flat props from pictures
+/** Whether the waiting screen stays up. The 3D view outdoors draws only a few flat props from pictures
  *  (`propsReady`), so it needn't wait for the hundreds of road and roof tiles; its rooms and the 2D
  *  map are drawn from all of the area's pictures (`artReady`). */
 export function waitsForPictures(s: { view3d: boolean; indoors: boolean; artReady: boolean; propsReady: boolean }) {

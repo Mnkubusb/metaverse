@@ -24,7 +24,7 @@ import Joystick, { useCoarsePointer } from './TouchControls';
 import { findPath } from '@/lib/pathfind';
 import { FOLLOW_STEP_MS, followStep, moveBody } from '@/lib/follow';
 import { cn } from '@/lib/utils';
-import { loadSceneFor, webglAvailable, World3D, type ActorView, type PlacedElement, type SceneData } from '@/lib/world3d';
+import { isCutout, loadSceneFor, webglAvailable, World3D, type ActorView, type PlacedElement, type SceneData } from '@/lib/world3d';
 
 // A building interior; the outdoor map is the "main" area with the space's own dimensions.
 interface AreaDef {
@@ -565,7 +565,7 @@ const SpaceGrid = ({ id }: { id: string }) => {
   // rooms of those maps are rebuilt in 3D from their placements
   const view3d = !!scene3d && glOk && prefer3d;
   view3dRef.current = view3d;
-  // the 3D view outdoors starts without the 2D map's tiles (the minimap follows), but not without its own props
+  // the 3D view outdoors starts without the 2D map's tiles (the minimap follows), but not without the pictures it draws itself
   const waiting = waitsForPictures({ view3d, indoors, artReady: !loadingArt, propsReady });
   const canToggle3dRef = useRef(false);
   canToggle3dRef.current = !!scene3d && glOk; // (the V key does nothing where the toggle button isn't shown)
@@ -629,7 +629,7 @@ const SpaceGrid = ({ id }: { id: string }) => {
     if (!scene3d) return;
     let cancelled = false;
     setPropsReady(false);
-    Promise.all([...new Set(scene3d.props.map((p) => p.img))].map(loadImage)).then(() => { if (!cancelled) setPropsReady(true); });
+    Promise.all([...new Set(scene3d.props.filter(isCutout).map((p) => p.img))].map(loadImage)).then(() => { if (!cancelled) setPropsReady(true); });
     return () => { cancelled = true; };
   }, [scene3d]);
 
@@ -1759,7 +1759,8 @@ const SpaceGrid = ({ id }: { id: string }) => {
           <canvas
             ref={minimapRef}
             aria-label="Minimap"
-            className="hud rounded-xl p-0 ring-2 ring-[#0e1813]/70"
+            // (while waiting it still holds the last place's map)
+            className={cn('hud rounded-xl p-0 ring-2 ring-[#0e1813]/70', waiting && 'invisible')}
             style={{ width: touch ? 140 : MINIMAP_W, height: dims ? Math.round((touch ? 140 : MINIMAP_W) * dims.h / dims.w) : 0 }}
           />
         )}

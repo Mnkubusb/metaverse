@@ -8,6 +8,7 @@ import { ParkedBike, buildBikes } from './vehicles';
 import { bench, gateway, lampPost, litterBin, signBoard } from './street';
 import { BLOSSOMS, Shedding, fallingPetals, blossomTexture, ivyGeometry, leafTexture, leafyMaterial, releaseFoliageTextures, treeModel, windTime } from './foliage';
 import { buildFlag, buildLanterns } from './lanterns';
+import { isCutout } from './cutouts';
 import { landmarksFor } from './landmarks';
 import { GroundMask, groundMask } from './mask';
 import { buildBellArch, buildMarigolds, buildStatue, buildTemple } from './stonework';
@@ -179,7 +180,11 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
   for (const pr of scene.props) {
     const k = pr.k;
     const seed = pr.x * 733 + pr.y * 131;
-    if (k === 'tree-a' || k === 'tree-b') {
+    if (isCutout(pr)) {
+      // (not the painted spire where the temple stands: that has its own)
+      const t = sites.temple;
+      if (!(k.startsWith('shikhara') && t && pr.x + pr.w > t.x0 && pr.x < t.x1 && Math.abs(pr.y + pr.h - t.z0) < 6)) sprites.push(pr);
+    } else if (k === 'tree-a' || k === 'tree-b') {
       addTree(pr.x + 0.5, pr.y + 1.5, k === 'tree-a' ? 0 : 1, seed, 1, true);
       mark(forest, W, H, pr.x, pr.y + 1, 0.45);
     } else if (k.startsWith('forest-')) {
@@ -227,8 +232,6 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
       group.add(buildMarigolds(pr.x + pr.w / 2, pr.y + pr.h - 0.5, seed, mats));
     } else if (k === 'bell-arch') {
       group.add(buildBellArch(pr.x + pr.w / 2, pr.y + pr.h - 0.5, pr.w, mats));
-    } else if (k.startsWith('shikhara') && sites.temple && pr.x + pr.w > sites.temple.x0 && pr.x < sites.temple.x1 && Math.abs(pr.y + pr.h - sites.temple.z0) < 6) {
-      // the painted spire: the temple has its own now
     } else if (k === 'door') {
       // drawn by the building's entrance
     } else if (pr.t || k === 'sign-hostels' || k === 'sign-welcome' || k === 'notice-board' || k === 'board') {
@@ -238,8 +241,6 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
       const cx = pr.x + pr.w / 2, z = pr.y + pr.h - 0.5, w = Math.max(1.3, pr.w - 0.5);
       for (const px of [cx - w / 2 + 0.06, cx + w / 2 - 0.06]) metal.box(px - 0.03, 0, z - 0.03, px + 0.03, 1.15, z + 0.03);
       boards.push({ text: text.toUpperCase(), x: cx, z: z + 0.035, w, h: 0.5, y: 0.9, bg: k === 'notice-board' ? '#5b3a24' : undefined });
-    } else {
-      sprites.push(pr);
     }
   }
 

@@ -1,5 +1,6 @@
 import type { SceneData } from './types';
 
+export { isCutout } from './cutouts';
 export { World3D } from './World3D';
 export type { ActorView, PlacedElement, SceneData } from './types';
 

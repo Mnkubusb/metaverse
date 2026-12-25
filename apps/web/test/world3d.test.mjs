@@ -12,7 +12,7 @@ const root = path.join(here, "..", "..", "..");
 const lib = path.join(here, "..", "lib");
 const outDir = mkdtempSync(path.join(tmpdir(), "world3d-test-"));
 const entry = path.join(outDir, "entry.ts"), out = path.join(outDir, "world3d.mjs");
-const PURE = ["plan", "mask", "flow", "sdf", "branches", "temple", "walkers", "landmarks", "water", "foliage", "stonework", "lanterns", "light", "materials", "clouds", "post", "geometry", "facade", "buildings", "vehicles", "models", "street", "lamps", "grade", "mirror", "World3D", "softShadows"];
+const PURE = ["cutouts", "plan", "mask", "flow", "sdf", "branches", "temple", "walkers", "landmarks", "water", "foliage", "stonework", "lanterns", "light", "materials", "clouds", "post", "geometry", "facade", "buildings", "vehicles", "models", "street", "lamps", "grade", "mirror", "World3D", "softShadows"];
 let passed = 0, failed = 0;
 function check(name, fn) {
   try { fn(); passed++; console.log(`ok ${name}`); }
@@ -892,6 +892,17 @@ check("a new place's water never shows the last place's shadows", () => {
   }
 });
 const quadAt = (x0, z0, x1, z1, turn = 0) => { const cx = (x0 + x1) / 2, cz = (z0 + z1) / 2, c = Math.cos(turn), n = Math.sin(turn); const r = [[x0, z0], [x1, z0], [x1, z1], [x0, z1]].map(([x, z]) => [cx + (x - cx) * c - (z - cz) * n, cz + (x - cx) * n + (z - cz) * c]); return [...r, r[0]]; };
+check("cut-outs: the props drawn from their 2D picture, in every place", () => {
+  const drawn = (id) => [...new Set(JSON.parse(readFileSync(path.join(root, `apps/web/public/campus/scenes/${id}.json`), "utf8")).props.filter(m.isCutout).map((p) => p.k))].sort();
+  assert.deepEqual(drawn("gec-bilaspur-campus"), []); // all of it is modelled: nothing to wait for
+  assert.deepEqual(drawn("arpa-riverfront"), ["auto", "led-screen", "shikhara-small"]);
+  assert.deepEqual(drawn("bilaspur-junction"), ["auto", "ticket-booth"]);
+  assert.deepEqual(drawn("magneto-mall"), ["auto"]);
+  assert.deepEqual(drawn("ratanpur-mahamaya"), ["auto", "shikhara", "shikhara-small"]);
+  assert.ok(drawn("kanan-pendari-zoo").includes("hippo") && !drawn("kanan-pendari-zoo").includes("tree-a"));
+  assert.equal(m.isCutout({ k: "something-new" }), true);
+  assert.equal(m.isCutout({ k: "something-new", t: "A SIGN" }), false);
+});
 check("sheet roof: a ridge along the longer side, every face looking up or out, right down to narrow sheds", () => {
   for (const [w, d, turn] of [[6, 1.5, 0], [1.5, 8, 0], [6, 1.5, 1.05], [19, 5, -0.05], [3, 3, 0]]) for (const back of [false, true]) {
     let ring = m.openRing(quadAt(10, 10, 10 + w, 10 + d, turn)); if (back) ring = ring.slice().reverse();
