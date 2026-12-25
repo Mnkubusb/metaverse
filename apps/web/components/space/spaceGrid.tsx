@@ -7,6 +7,7 @@ import { useAuth } from '../../contexts/authContext';
 import { spaceElement } from './SpaceElement';
 import { buildWalkability } from '@/lib/collision';
 import { ChunkCache, chunkRange, frameChunks } from '@/lib/chunks';
+import { pictureLoader, waitsForPictures } from '@/lib/pictures';
 import ChatPanel from './ChatPanel';
 import AvatarPicker, { AvatarSprite } from '../avatar/AvatarPicker';
 import { EMOTES, emojiFor } from '@/lib/emotes';
@@ -123,17 +124,7 @@ const KEY_DIRS: Record<string, Direction> = {
 const DIR_DELTA: Record<Direction, [number, number]> = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
 
 const imageCache = new Map<string, HTMLImageElement>();
-function loadImage(src: string): Promise<HTMLImageElement> {
-  const cached = imageCache.get(src);
-  if (cached?.complete) return Promise.resolve(cached);
-  return new Promise((resolve) => {
-    const img = cached ?? new Image();
-    imageCache.set(src, img);
-    img.onload = () => resolve(img);
-    img.onerror = () => resolve(img); // draw nothing for broken images instead of blocking the space
-    if (!cached) img.src = src;
-  });
-}
+const loadImage = pictureLoader(imageCache);
 const ready = (img: HTMLImageElement | undefined): img is HTMLImageElement =>
   !!img && img.complete && img.naturalWidth > 0;
 
@@ -395,6 +386,7 @@ const SpaceGrid = ({ id }: { id: string }) => {
   const [meta, setMeta] = useState<Pick<Space, 'name' | 'visibility' | 'role' | 'inviteCode'> | null>(null);
   const [error, setError] = useState("");
   const [loadingArt, setLoadingArt] = useState(true);
+  const [propsReady, setPropsReady] = useState(false);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const backgroundRef = useRef<Background | null>(null);
@@ -573,8 +565,8 @@ const SpaceGrid = ({ id }: { id: string }) => {
   // rooms of those maps are rebuilt in 3D from their placements
   const view3d = !!scene3d && glOk && prefer3d;
   view3dRef.current = view3d;
-  // the 3D view draws none of the 2D pictures, so it starts without them (the minimap follows)
-  const waiting = loadingArt && !view3d;
+  // the 3D view outdoors starts without the 2D map's tiles (the minimap follows), but not without its own props
+  const waiting = waitsForPictures({ view3d, indoors, artReady: !loadingArt, propsReady });
   const canToggle3dRef = useRef(false);
   canToggle3dRef.current = !!scene3d && glOk; // (the V key does nothing where the toggle button isn't shown)
   useEffect(() => {
@@ -631,6 +623,15 @@ const SpaceGrid = ({ id }: { id: string }) => {
         setError('Failed to load space');
       });
   }, [id]);
+
+  // the pictures the 3D view outdoors is drawn from
+  useEffect(() => {
+    if (!scene3d) return;
+    let cancelled = false;
+    setPropsReady(false);
+    Promise.all([...new Set(scene3d.props.map((p) => p.img))].map(loadImage)).then(() => { if (!cancelled) setPropsReady(true); });
+    return () => { cancelled = true; };
+  }, [scene3d]);
 
   // Redrawn whenever the player changes area (walks into or out of a building).
   useEffect(() => {
