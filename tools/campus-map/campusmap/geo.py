@@ -154,8 +154,8 @@ def load_features(osm_json, proj, extra=None, traced=()):
         if kind != "road" and lls and not on_campus([(sum(p[0] for p in lls) / len(lls), sum(p[1] for p in lls) / len(lls))]):
             continue
         if e["id"] in COURSES:
-            after, via = COURSES[e["id"]]
-            lls = lls[:after + 1] + via + lls[after + 1:]
+            first, last, via = COURSES[e["id"]]
+            lls = lls[:first + 1] + via + lls[last:]
         pts = [proj.to_tile(*ll) for ll in lls]
         if len(pts) < (2 if kind == "road" else 4):
             continue

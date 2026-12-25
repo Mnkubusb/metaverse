@@ -274,3 +274,58 @@ def test_narrow_blue_annexe_shows_its_roof():
     lay = layout.build([annexe, road_h(15.0, 0, 20)], 20, 20, random.Random(1))
     assert len([p for p in lay.placements if p.key.startswith("roof-e")]) == 12
     assert not [p for p in lay.placements if p.key.startswith("wall")]
+
+
+def test_vehicles_keep_off_the_pavement_and_out_of_the_shed_next_to_them():
+    lot = Feature(kind="asphalt", name=None, points=rect(2, 4, 22, 14), osm_id=5, sub="parking")
+    bikes = Feature(kind="asphalt", name=None, points=rect(24, 4, 38, 14), osm_id=6, sub="motorcycle_parking")
+    sheds = [Feature(kind="building", name=None, points=rect(x, 7, x + 6, 9), osm_id=i, sub="shelter", style="e") for i, x in ((3, 8), (4, 28))]
+    lay = layout.build([lot, bikes, *sheds, road_h(15.0, 0, 40)], 40, 20, random.Random(1))
+    parked = [p for p in lay.placements if p.key.startswith("car-") or p.key == "bike"]
+    assert len(parked) > 6
+    for p in parked:
+        for x in range(p.x - 1, p.x + lay.elements[p.key].width + 1):
+            for y in range(p.y - 1, p.y + 2):
+                assert not lay.grid.get(x, y).startswith(("building", "road", "sidewalk")), (p.key, p.x, p.y)
+
+
+def test_a_ring_of_trees_leaves_a_way_in():
+    from campusmap import reach
+    lay = layout.Layout(30, 30)
+    ring = [(x, y) for x in range(5, 20) for y in range(5, 20) if x in (5, 19) or y in (5, 19)]
+    for x, y in ring:
+        lay.put("tree-a", x, y - 1)
+    lay.spawn = (1, 1)
+    before = reach.reachable_count(lay)
+    layout.open_pockets(lay)
+    assert reach.reachable_count(lay) == before + 13 * 13 + 1
+    assert len(lay.placements) == len(ring) - 1  # one tree gone, no more
+    # walls stay, and so do pockets too small to matter
+    lay = layout.Layout(30, 30)
+    for x, y in ring:
+        lay.put("wall-a", x, y)
+    for x, y in ((25, 24), (24, 25), (26, 25), (25, 26)):
+        lay.put("tree-a", x, y - 1)
+    lay.spawn = (1, 1)
+    n = len(lay.placements)
+    layout.open_pockets(lay)
+    assert len(lay.placements) == n
+
+
+def test_no_vehicle_stands_in_the_gate():
+    lay = layout.Layout(40, 30)
+    grid = layout.paint([road_h(15.5, 10, 15, width=3)], 40, 30)
+    layout.main_gate(lay, grid)
+    arch = next(p for p in lay.placements if p.key == "gate-arch")
+    w = lay.elements["gate-arch"].width
+    foot = arch.y + 1  # the row its pillars stand on
+
+    lay = layout.Layout(40, 30)
+    lay.put("car-h-green", arch.x + w - 1, foot - 1)  # inside the right pillar
+    lay.put("bike", arch.x, foot)                     # inside the left one
+    lay.put("car-h-gray", arch.x + w + 2, foot - 1)   # clear of it
+    lay.put("tree-a", arch.x, foot - 6)
+    layout.main_gate(lay, grid)
+    kept = [p.key for p in lay.placements]
+    assert "car-h-green" not in kept and "bike" not in kept
+    assert "car-h-gray" in kept and "tree-a" in kept

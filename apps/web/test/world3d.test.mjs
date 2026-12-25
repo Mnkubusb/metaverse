@@ -900,7 +900,7 @@ check("sheet roof: a ridge along the longer side, every face looking up or out, 
     const g = sheets.build(), p = g.attributes.position; let top = -9, low = 9, up = 0;
     for (let i = 0; i < p.count; i += 3) {
       const [a, b, c] = [0, 1, 2].map((k) => new m.THREE.Vector3().fromBufferAttribute(p, i + k)), n = b.clone().sub(a).cross(c.clone().sub(a));
-      assert.ok(n.lengthSq() > 0 && Number.isFinite(n.x)); if (n.y > 1e-6) up++;
+      assert.ok(n.lengthSq() > 0 && Number.isFinite(n.x)); if (n.y > 1e-6) up++; assert.ok(n.y > -1e-6 && (n.y > 1e-6 || n.x * (a.x - 10 - w / 2) + n.z * (a.z - 10 - d / 2) > 0), 'a face looks down or inwards');
       assert.ok(n.normalize().dot(new m.THREE.Vector3().fromBufferAttribute(g.attributes.normal, i)) > 0.99);
       for (const v of [a, b, c]) { top = Math.max(top, v.y); low = Math.min(low, v.y); }
     }

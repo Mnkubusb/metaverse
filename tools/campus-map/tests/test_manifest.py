@@ -87,10 +87,11 @@ def test_landing_page_walkers_stay_off_blocked_tiles():
                 assert tile not in blocked, f"walker route {r} crosses a blocked tile at core ({x:.1f}, {y:.1f})"
 
 
-def test_every_picture_the_campus_uses_exists():
+def test_every_picture_the_maps_use_exists():
     import json
-    data = json.loads((HERE.parents[1] / "packages/db/prisma/maps/gec-bilaspur.json").read_text())
-    missing = {e["imageUrl"] for e in data["elements"] if e["imageUrl"].startswith("/campus/")
+    maps = [json.loads(p.read_text()) for p in (HERE.parents[1] / "packages/db/prisma/maps").glob("*.json")]
+    assert len(maps) == 6
+    missing = {e["imageUrl"] for data in maps for e in data["elements"] if e["imageUrl"].startswith("/campus/")
                and not (HERE.parents[1] / "apps/web/public" / e["imageUrl"][1:]).exists()}
     assert not missing
 

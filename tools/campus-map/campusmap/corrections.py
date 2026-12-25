@@ -90,8 +90,11 @@ TRACED = [
      "ring": [(22.136291, 82.129741), (22.136306, 82.129758), (22.136252, 82.129818), (22.136236, 82.129797)]},
 ]
 
-# Roads OSM draws too straight: way id -> (index of the node to insert after, [(lat, lon), ...]).
+# Roads OSM draws too straight or to one side: way id -> (index of a node, index of a later node,
+# [(lat, lon), ...] to run through between the two).
 COURSES = {
-    882291961: (1, [(22.13766, 82.129196), (22.1374, 82.129201), (22.137082, 82.129235),
-                    (22.136874, 82.129268), (22.136726, 82.129305)]),  # bends round the shed by the CS/IT Block
+    882291961: (1, 2, [(22.13766, 82.129196), (22.1374, 82.129201), (22.137082, 82.129235),
+                       (22.136874, 82.129268), (22.136726, 82.129305)]),  # bends round the shed by the CS/IT Block
+    860103901: (13, 15, [(22.135448, 82.130387), (22.135559, 82.130309), (22.135702, 82.130205),
+                         (22.135826, 82.130135)]),  # west of the car park's paving and shed
 }

@@ -183,9 +183,19 @@ def test_false_outlines_are_left_out(monkeypatch):
 
 def test_a_road_can_be_given_its_true_course(monkeypatch):
     proj = geo.Projector((82.0, 22.0, 82.002, 22.002))
-    monkeypatch.setattr(geo, "COURSES", {22: (0, [(22.0012, 82.0005)])})  # after the way's first node
+    monkeypatch.setattr(geo, "COURSES", {22: (0, 1, [(22.0012, 82.0005)])})  # between its two nodes
     road = next(f for f in geo.load_features(campus_osm(), proj) if f.osm_id == 22)
     assert road.points == [proj.to_tile(22.001, 82.0002), proj.to_tile(22.0012, 82.0005), proj.to_tile(22.001, 82.0008)]
+
+
+def test_a_course_replaces_the_nodes_between_its_ends(monkeypatch):
+    osm = campus_osm()
+    osm["elements"].append({"type": "node", "id": 205, "lat": 22.0011, "lon": 82.0005})
+    next(e for e in osm["elements"] if e["id"] == 22)["nodes"] = [200, 205, 201]
+    monkeypatch.setattr(geo, "COURSES", {22: (0, 2, [(22.0012, 82.0004)])})
+    proj = geo.Projector((82.0, 22.0, 82.002, 22.002))
+    road = next(f for f in geo.load_features(osm, proj) if f.osm_id == 22)
+    assert road.points == [proj.to_tile(22.001, 82.0002), proj.to_tile(22.0012, 82.0004), proj.to_tile(22.001, 82.0008)]
 
 
 def test_hand_traced_campus_corrections_fit_the_real_data():
@@ -197,8 +207,8 @@ def test_hand_traced_campus_corrections_fit_the_real_data():
     ids = {b["id"] for b in extra["buildings"]}
     assert geo.NOT_BUILDINGS <= ids  # still in the data, or the entry is stale
     ways = {e["id"]: e for e in osm["elements"] if e["type"] == "way"}
-    for way, (after, _) in geo.COURSES.items():
-        assert way in ways and 0 <= after < len(ways[way]["nodes"]) - 1
+    for way, (first, last, _) in geo.COURSES.items():
+        assert way in ways and 0 <= first < last < len(ways[way]["nodes"])
     feats = geo.load_features(osm, geo.Projector(), extra, geo.TRACED)
     added = [f for f in feats if geo.TRACED_ID <= f.osm_id < geo.TRACED_ID + 1000]
     assert len(added) == len(geo.TRACED)  # none fell outside the campus
@@ -237,3 +247,7 @@ def test_campus_roads_keep_their_course_and_miss_the_buildings():
             for i in range(n + 1):
                 x, y = ax + (bx - ax) * i / max(n, 1), ay + (by - ay) * i / max(n, 1)
                 assert grid.get(int(x), int(y)) != "building", (f.osm_id, x, y)
+        if f.osm_id < geo.TRACED_ID or f.osm_id > geo.TRACED_ID + 1000:
+            for shed in (b for b in feats if b.kind == "building" and geo.TRACED_ID <= b.osm_id < geo.TRACED_ID + 1000):
+                gap = min(min(raster._dist_to_segment(*c, *a, *b) for a, b in zip(f.points, f.points[1:])) for c in shed.points)
+                assert gap >= f.width / 2, (f.osm_id, shed.points[0], gap)  # beside the carriageway, not on it

@@ -347,7 +347,12 @@ def place_props(lay, grid, features, rng, occupied=None, forest=True):
         if (x * 7 + y * 3) % 23 == 0 and can("bench", x, y):
             take("bench", x, y)
 
-    # cars / bikes in parking
+    # cars / bikes in parking, a tile clear of roads and buildings (the 3D view draws those along
+    # their real lines, up to a tile from the cells)
+    def clear(x, y, w):
+        return not any((grid.get(cx, cy) or "").startswith(("building", "road", "sidewalk"))
+                       for cx in range(x - 1, x + w + 1) for cy in (y - 1, y, y + 1))
+
     for f in features:
         if f.kind != "asphalt":
             continue
@@ -359,10 +364,10 @@ def place_props(lay, grid, features, rng, occupied=None, forest=True):
                 if f.sub == "parking":
                     if (x - x0) % 3 == 0 and (y - y0) % 2 == 0 and rng.random() < 0.7:
                         key = rng.choice(CAR_KEYS)
-                        if all(grid.get(x + dx, y) == "asphalt" and (x + dx, y) not in occupied for dx in (0, 1)):
+                        if all(grid.get(x + dx, y) == "asphalt" and (x + dx, y) not in occupied for dx in (0, 1)) and clear(x, y, 2):
                             take(key, x, y)
                 elif f.sub == "motorcycle_parking":
-                    if (x - x0) % 2 == 0 and (y - y0) % 2 == 0 and rng.random() < 0.6 and (x, y) not in occupied:
+                    if (x - x0) % 2 == 0 and (y - y0) % 2 == 0 and rng.random() < 0.6 and (x, y) not in occupied and clear(x, y, 1):
                         take("bike", x, y)
         mark = "mark-p" if f.sub == "parking" else "mark-bike"
         if grid.get(x0, y0) == "asphalt":
@@ -400,6 +405,33 @@ def place_props(lay, grid, features, rng, occupied=None, forest=True):
             take(key, tx, ty - 1)
 
     place_door_props(lay, grid, can, take)
+
+
+def open_pockets(lay, least=40):
+    """Clearings of at least `least` tiles that single trees shut off get a way in: one tree goes."""
+    from .reach import _flood, blocked_tiles
+    trees = {(p.x, p.y + lay.elements[p.key].height - 1): p for p in lay.placements
+             if p.area == "main" and p.key in ("tree-a", "tree-b")}
+    blocked, main = blocked_tiles(lay), _flood(lay)
+    if not main:
+        return
+    steps, seen = ((1, 0), (-1, 0), (0, 1), (0, -1)), set(main)
+    for start in ((x, y) for y in range(lay.height) for x in range(lay.width)):
+        if start in seen or start in blocked:
+            continue
+        pocket, stack = {start}, [start]
+        while stack:
+            x, y = stack.pop()
+            for n in ((x + dx, y + dy) for dx, dy in steps):
+                if 0 <= n[0] < lay.width and 0 <= n[1] < lay.height and n not in blocked and n not in pocket:
+                    pocket.add(n)
+                    stack.append(n)
+        seen |= pocket
+        gates = sorted((x + dx, y + dy) for x, y in pocket for dx, dy in steps
+                       if (x + dx, y + dy) in trees and (x + 2 * dx, y + 2 * dy) in main)
+        if len(pocket) >= least and gates:
+            gate = trees[gates[len(gates) // 2]]
+            lay.placements = [p for p in lay.placements if p is not gate]
 
 
 def place_door_props(lay, grid, can, take):
@@ -465,6 +497,12 @@ def main_gate(lay, grid):
     put_if_inside("gate-arch", ax, y - 4, w=w, h=2, image_url="/campus/gate-arch.png")
     if "gate-arch" in lay.elements:
         lay.signs["gate-arch"] = "GEC BILASPUR"
+        # vehicles parked earlier make way for its pillars
+        foot = y - 3
+        lay.placements = [p for p in lay.placements if not (
+            (p.key.startswith("car-") or p.key == "bike") and p.area == "main"
+            and abs(p.y + lay.elements[p.key].height - 1 - foot) <= 1
+            and p.x <= ax + w and p.x + lay.elements[p.key].width >= ax)]
     lay.spawn = ((x0 + x1) // 2, y - 1)
 
 
@@ -552,6 +590,7 @@ def build(features, width, height, rng, plan=None):
         lay.spawn = plan.spawn
     elif grid.find("road"):
         main_gate(lay, grid)
+        open_pockets(lay)
     else:
         lay.spawn = spawn_fallback(lay, grid)
     return lay

@@ -573,6 +573,8 @@ const SpaceGrid = ({ id }: { id: string }) => {
   // rooms of those maps are rebuilt in 3D from their placements
   const view3d = !!scene3d && glOk && prefer3d;
   view3dRef.current = view3d;
+  // the 3D view draws none of the 2D pictures, so it starts without them (the minimap follows)
+  const waiting = loadingArt && !view3d;
   const canToggle3dRef = useRef(false);
   canToggle3dRef.current = !!scene3d && glOk; // (the V key does nothing where the toggle button isn't shown)
   useEffect(() => {
@@ -845,7 +847,7 @@ const SpaceGrid = ({ id }: { id: string }) => {
 
   // --- game loop ------------------------------------------------------------
   useEffect(() => {
-    if (!dims || loadingArt) return;
+    if (!dims || waiting) return;
     let raf = 0;
     let last = performance.now();
 
@@ -1459,7 +1461,7 @@ const SpaceGrid = ({ id }: { id: string }) => {
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [dims, loadingArt, isWalkable, sprites, moveUser, selfId, places, indoors, area, interact, screens, view3d]);
+  }, [dims, waiting, isWalkable, sprites, moveUser, selfId, places, indoors, area, interact, screens, view3d]);
 
   // Where the shown screen's picture is on the page (the video is laid over it), and how loud
   // the room's copy is from where you stand: full within 2 tiles, silent 14 tiles away.
@@ -1793,7 +1795,7 @@ const SpaceGrid = ({ id }: { id: string }) => {
           </button>
         )}
       </div>
-      {loadingArt && (
+      {waiting && (
         <div role="status" className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 bg-[#0e1813]/85 text-plate backdrop-blur-sm">
           <AvatarSprite url={selfAvatar} walking />
           <p className="font-pixel text-3xl leading-none">{indoors ? `Entering ${area!.name}…` : 'Walking to campus…'}</p>
