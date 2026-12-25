@@ -5,8 +5,8 @@ export interface SceneFeature {
   p: Pt[];
   n?: string;
   w?: number;           // roads / trails: width in tiles
-  sub?: string;
-  style?: string;       // buildings: roof style a-d
+  sub?: string;         // asphalt: parking | motorcycle_parking; buildings: shelter (a roof on posts)
+  style?: string;       // buildings: roof style a-e
   floors?: number;
   holes?: Pt[][];
   house?: boolean;

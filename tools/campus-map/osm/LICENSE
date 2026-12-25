@@ -8,3 +8,6 @@ The file extra-buildings.json contains building outlines from Overture Maps (rel
   Microsoft Global ML Building Footprints, licensed ODbL 1.0
     (https://github.com/microsoft/GlobalMLBuildingFootprints)
 https://docs.overturemaps.org/attribution/
+
+The outlines in campusmap/corrections.py (TRACED, COURSES, COURTYARDS) were traced by hand over
+Esri World Imagery (Esri, Maxar, Earthstar Geographics, and the GIS User Community).

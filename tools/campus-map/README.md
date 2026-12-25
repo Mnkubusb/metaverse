@@ -20,6 +20,12 @@ python3 tools/campus-map/fetch_osm.py   # overwrites osm/gec-bilaspur.osm.json
 Improve the campus on https://www.openstreetmap.org first (building outlines,
 `name=` tags, `highway=service` roads) — the generator only draws what OSM has.
 
+## Correct it by hand
+
+`campusmap/corrections.py`, checked against satellite imagery: `TRACED` (sheds and paving no
+dataset has), `NOT_BUILDINGS` (machine-traced outlines that are really trees or bare ground),
+`COURSES` (roads OSM draws too straight), roof colours, courtyards and floors.
+
 ## Change what is drawn
 
 - Sign text: `campusmap/geo.py` → `ALIASES` (OSM name → short label).

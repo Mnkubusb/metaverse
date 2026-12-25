@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BuiltBuilding, STOREY, buildBuilding, signTexture } from './buildings';
+import { BuiltBuilding, STOREY, buildBuilding, buildShelter, signTexture } from './buildings';
 import { FlatBuilder, MeshBuilder, Pt, hash2, noise2 } from './geometry';
 import { Materials } from './materials';
 import type { SceneData, SceneProp } from './types';
@@ -134,9 +134,15 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
 
   // ---------------------------------------------------------------- buildings
   const buildings: BuiltBuilding[] = [];
+  const bikes: ParkedBike[] = [];
   const doorByName = new Map(scene.doors.map((d) => [d.n, d]));
   for (const f of scene.features) {
     if (f.k !== 'building') continue;
+    if (f.sub === 'shelter') {
+      const shed = buildShelter(f, mats);
+      if (shed) { buildings.push(shed); group.add(shed.group); bikes.push(...shed.bikes); }
+      continue;
+    }
     const door = f.n ? doorByName.get(f.n) : undefined;
     const temple = sites.temple && door && f.n === sites.temple.name ? buildTemple(sites.temple, door, mats, disposables) : null;
     const b = temple ?? buildBuilding(f, mats, door);
@@ -164,7 +170,6 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
   // ---------------------------------------------------------------- props
   const metal = new MeshBuilder(), lampHeads = new MeshBuilder(), wood = new MeshBuilder();
   const hedge = new MeshBuilder(), binGreen = new MeshBuilder(), gate = new MeshBuilder(), gateTrim = new MeshBuilder();
-  const bikes: ParkedBike[] = [];
   const canopyBlue = new MeshBuilder(), canopyRed = new MeshBuilder();
   const sprites: SceneProp[] = [];
   const modelProps: ModelProp[] = [];

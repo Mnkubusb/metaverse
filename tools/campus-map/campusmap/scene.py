@@ -12,7 +12,7 @@ import math
 
 from .corrections import FLOORS
 from .layout import building_cells
-from .roads import snap45
+from .raster import _simplify, snap45
 
 SKIN = ("wall-", "wallbase-", "window-", "roof-", "block-")
 
@@ -105,7 +105,9 @@ def build(lay, map_id):
         if f.sub:
             d["sub"] = f.sub
         if f.kind == "road":
-            points = snap45(points)  # the same 45/90 degree legs the tiles (and collision) were cut from
+            # a true course is drawn as it is (the tiles jog along within a tile of it); else the
+            # same 45/90 degree legs the tiles were cut from
+            points = _simplify(points, 0.1) if f.true else snap45(points)
         d["p"] = _pts(points)
         feats.append(d)
 

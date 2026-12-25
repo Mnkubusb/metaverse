@@ -76,7 +76,7 @@ def build_campus():
     if not any(e["type"] == "way" and e["id"] == geo.CAMPUS_WAY for e in osm["elements"]):
         # without the outline nothing is clipped: neighbouring institutions and housing come back
         sys.exit(f"{OSM}: campus outline (way {geo.CAMPUS_WAY}) missing; it may have been remapped on OSM")
-    features = geo.load_features(osm, proj, json.loads(EXTRA.read_text()))
+    features = geo.load_features(osm, proj, json.loads(EXTRA.read_text()), geo.TRACED)
     lay = layout.build(features, proj.width, proj.height, random.Random(42))
     rooms = areas.RoomBuilder(lay)
     return MAP_ID, MAP_NAME, THUMB, lay, rooms, rooms.build()

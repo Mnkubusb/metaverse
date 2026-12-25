@@ -85,3 +85,22 @@ def test_landing_page_walkers_stay_off_blocked_tiles():
                 x, y = ax + (bx - ax) * i / n, ay + (by - ay) * i / n
                 tile = (int(x + ox), int(y + oy))
                 assert tile not in blocked, f"walker route {r} crosses a blocked tile at core ({x:.1f}, {y:.1f})"
+
+
+def test_every_picture_the_campus_uses_exists():
+    import json
+    data = json.loads((HERE.parents[1] / "packages/db/prisma/maps/gec-bilaspur.json").read_text())
+    missing = {e["imageUrl"] for e in data["elements"] if e["imageUrl"].startswith("/campus/")
+               and not (HERE.parents[1] / "apps/web/public" / e["imageUrl"][1:]).exists()}
+    assert not missing
+
+
+def test_blue_roof_pieces_are_drawn(tmp_path):
+    from PIL import Image
+    from campusmap import props
+    props.render_all(tmp_path)
+    for piece in ("", "-tl", "-t", "-tr", "-l", "-r", "-bl", "-b", "-br"):
+        im = Image.open(tmp_path / f"roof-e{piece}.png").convert("RGBA")
+        assert im.size == (32, 32) and im.getextrema()[3] == (255, 255)  # opaque
+        r, g, b, _ = im.resize((1, 1)).getpixel((0, 0))
+        assert b > r + 25 and b > g

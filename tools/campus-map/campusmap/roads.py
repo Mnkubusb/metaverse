@@ -90,7 +90,7 @@ class _Snapped:
 
     def __init__(self, f):
         self.width = f.width
-        self.points = snap45(f.points)
+        self.points = snap45(f.points, true=f.true)
 
 
 def _px(points):

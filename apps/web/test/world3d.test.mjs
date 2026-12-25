@@ -891,6 +891,45 @@ check("a new place's water never shows the last place's shadows", () => {
     w.shadowsStale = true; w.reflect(1 / 60); assert.equal(w.mirror.ready(-0.14), true);
   }
 });
+const quadAt = (x0, z0, x1, z1, turn = 0) => { const cx = (x0 + x1) / 2, cz = (z0 + z1) / 2, c = Math.cos(turn), n = Math.sin(turn); const r = [[x0, z0], [x1, z0], [x1, z1], [x0, z1]].map(([x, z]) => [cx + (x - cx) * c - (z - cz) * n, cz + (x - cx) * n + (z - cz) * c]); return [...r, r[0]]; };
+check("sheet roof: a ridge along the longer side, every face looking up or out, right down to narrow sheds", () => {
+  for (const [w, d, turn] of [[6, 1.5, 0], [1.5, 8, 0], [6, 1.5, 1.05], [19, 5, -0.05], [3, 3, 0]]) for (const back of [false, true]) {
+    let ring = m.openRing(quadAt(10, 10, 10 + w, 10 + d, turn)); if (back) ring = ring.slice().reverse();
+    const sheets = new m.MeshBuilder(), under = new m.MeshBuilder();
+    assert.equal(m.sheetRoof(sheets, under, ring, 1.3, 0.2), true);
+    const g = sheets.build(), p = g.attributes.position; let top = -9, low = 9, up = 0;
+    for (let i = 0; i < p.count; i += 3) {
+      const [a, b, c] = [0, 1, 2].map((k) => new m.THREE.Vector3().fromBufferAttribute(p, i + k)), n = b.clone().sub(a).cross(c.clone().sub(a));
+      assert.ok(n.lengthSq() > 0 && Number.isFinite(n.x)); if (n.y > 1e-6) up++;
+      assert.ok(n.normalize().dot(new m.THREE.Vector3().fromBufferAttribute(g.attributes.normal, i)) > 0.99);
+      for (const v of [a, b, c]) { top = Math.max(top, v.y); low = Math.min(low, v.y); }
+    }
+    assert.ok(up > 0 && low > 1.2 && top > 1.35 && top < 1.3 + 1.2, `${low} ${top}`);
+  }
+  assert.equal(m.sheetRoof(new m.MeshBuilder(), new m.MeshBuilder(), [[0, 0], [4, 0], [2, 3]], 1, 0.1), false); // not four-sided
+  assert.equal(m.sheetRoof(new m.MeshBuilder(), new m.MeshBuilder(), [[0, 0], [4, 0], [4, 0.1], [0, 0.1]], 1, 0.1), false); // no width
+});
+check("shelter: a blue sheet roof on posts, open at the sides, with bikes parked under it and none outside", () => {
+  const { mats } = slowMats(), f = { k: "building", sub: "shelter", style: "e", floors: 1, p: quadAt(10, 10, 16.3, 11.7, 0.04) };
+  const s = m.buildShelter(f, mats); assert.ok(s && s.bikes.length >= 6);
+  const inside = (x, z) => m.pointIn ? m.pointIn(f.p, x, z) : x > 9.9 && x < 16.4 && z > 9.8 && z < 11.9;
+  for (const b of s.bikes) assert.ok(inside(b.x, b.z));
+  assert.ok(s.box.min.y >= -0.01 && s.box.max.y > 1.3 && s.box.max.y < 2.6);
+  // open: a line across it at waist height mostly hits nothing
+  s.group.updateMatrixWorld(true); let hits = 0;
+  for (let i = 0; i < 20; i++) { const ray = new m.THREE.Raycaster(new m.THREE.Vector3(10.3 + i * 0.29, 0.6, 5), new m.THREE.Vector3(0, 0, 1)); hits += ray.intersectObject(s.group, true).length > 0; }
+  assert.ok(hits < 6, `${hits} of 20 blocked`);
+  const down = new m.THREE.Raycaster(new m.THREE.Vector3(13, 9, 10.8), new m.THREE.Vector3(0, -1, 0)).intersectObject(s.group, true); assert.ok(down.length && down[0].point.y > 1.2);
+  const c = new m.THREE.Color(down[0].object.material.color.getHex()); assert.ok(c.b > c.r * 1.4);
+  assert.equal(m.buildShelter({ ...f, p: [[0, 0], [1, 1]] }, mats), null);
+  // a crooked outline still gets a roof
+  assert.ok(m.buildShelter({ ...f, p: [[0, 0], [5, 0], [6, 1], [5, 2], [0, 2], [0, 0]] }, mats));
+});
+check("blue sheet roofs on closed buildings too; the others keep theirs", () => {
+  const { mats } = slowMats(), of = (style) => m.buildBuilding({ k: "building", style, floors: 1, p: quadAt(0, 0, 18, 5) }, mats, undefined);
+  const top = (b) => { b.group.updateMatrixWorld(true); return new m.THREE.Raycaster(new m.THREE.Vector3(9, 20, 1.2), new m.THREE.Vector3(0, -1, 0)).intersectObject(b.group, true)[0].object.material.color; };
+  const e = top(of("e")), d = top(of("d")); assert.ok(e.b > e.r * 1.4); assert.ok(d.b < d.r * 1.2);
+});
 check("signs read the right way round from both sides", () => {
   const g = m.signBoard(4, 1), p = g.attributes.position, uv = g.attributes.uv, n = g.attributes.normal, ix = g.index, v = (i) => new m.THREE.Vector3().fromBufferAttribute(p, i), facing = new Set();
   for (let t = 0; t < ix.count; t += 3) {

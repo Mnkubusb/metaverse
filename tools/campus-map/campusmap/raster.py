@@ -113,12 +113,23 @@ def _centre(v):
     return math.floor(v) + 0.5
 
 
-def snap45(points, tol=2.0):
+def snap45(points, tol=2.0, true=False):
     """Route a polyline as 45°/90° legs through tile centres: each simplified segment
     becomes a diagonal leg (as long as the shorter axis allows) then a straight leg.
     Diagonals at exactly 45° through tile centres repeat the same tile pattern, so the
-    rendered road slices into a handful of distinct tiles."""
-    pts = [(_centre(x), _centre(y)) for x, y in _simplify(list(points), tol)]
+    rendered road slices into a handful of distinct tiles. On a long gently sloping segment
+    that leaves the real line by many tiles; `true` keeps small bends and splits such
+    segments, so the road stays within about a tile of its course."""
+    pts = _simplify(list(points), 0.6 if true else tol)
+    if true:
+        cut = [pts[0]]
+        for (ax, ay), (bx, by) in zip(pts, pts[1:]):
+            long, short = sorted((abs(bx - ax), abs(by - ay)), reverse=True)
+            off = short * (long - short) / math.hypot(long, short) if long else 0  # how far out the elbow lies
+            n = max(1, math.ceil(off / 0.8))
+            cut += [(ax + (bx - ax) * i / n, ay + (by - ay) * i / n) for i in range(1, n + 1)]
+        pts = cut
+    pts = [(_centre(x), _centre(y)) for x, y in pts]
     out = [pts[0]]
     for (ax, ay), (bx, by) in zip(pts, pts[1:]):
         dx, dy = bx - ax, by - ay

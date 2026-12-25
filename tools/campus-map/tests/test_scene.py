@@ -84,3 +84,30 @@ def test_committed_scenes_match_their_maps():
         assert {"width", "height", "spawn", "features", "props", "doors"} <= data.keys()
         assert sizes.get(path.stem) == (data["width"], data["height"]), path.stem
         assert data["placements"] == counts[path.stem], path.stem
+
+
+def test_shelters_are_marked_for_the_3d_view():
+    lay = _layout()
+    lay.features = [Feature("building", None, SQUARE, 9, sub="shelter", style="e", storeys=1)]
+    shed = scene.build(lay, "m")["features"][0]
+    assert (shed["sub"], shed["style"], shed["floors"]) == ("shelter", "e", 1)
+
+
+def test_committed_campus_has_the_sheds_round_the_garden():
+    data = json.loads((SCENES / "gec-bilaspur-campus.json").read_text())
+    sheds = [f for f in data["features"] if f.get("sub") == "shelter"]
+    assert len(sheds) == 5
+    garden = next(f for f in data["features"] if f.get("n") == "Shubhash Garden")
+    xs, ys = [p[0] for p in garden["p"]], [p[1] for p in garden["p"]]
+    inside = [f for f in data["features"] if f["k"] == "building" and all(min(xs) < x < max(xs) and min(ys) < y < max(ys) for x, y in f["p"])]
+    assert not inside  # the traced "building" in the garden is its paved round spot
+
+
+def test_3d_roads_with_a_true_course_are_drawn_on_it():
+    from campusmap.raster import snap45
+    line = [(0, 0), (45, 7.01), (90, 14)]
+    lay = _layout()
+    lay.features = [Feature("road", None, line, 1, width=2, true=True), Feature("road", None, line, 2, width=2)]
+    fine, coarse = scene.build(lay, "m")["features"]
+    assert fine["p"] == [[0, 0], [90, 14]]  # the real line, without the tiles' jogs (or needless points)
+    assert coarse["p"] == scene._pts(snap45(line))  # other places: as the tiles are cut

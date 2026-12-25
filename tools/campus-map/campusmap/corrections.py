@@ -7,7 +7,7 @@ colour it has from the air (the academic block is whitewashed, the older blocks 
 have dark roofs).
 """
 
-# Roof style per building (sign name): a sandstone, b red tile, c dark grey, d white.
+# Roof style per building (sign name): a sandstone, b red tile, c dark grey, d white, e blue sheet.
 ROOF = {
     "CS/IT Block": "c",
     "Canteen": "b",
@@ -16,7 +16,7 @@ ROOF = {
     "Electrical Dept": "d",
     "Civil Dept": "c",
     "Electronics Dept": "c",
-    "CS/IT Annexe": "d",
+    "CS/IT Annexe": "e",
     "Mechanical Dept": "d",
     "Workshop": "c",
     "Mining Dept": "d",
@@ -58,3 +58,40 @@ EXTRA = {
     "f4dbc7e9-e48d-4aa3-8588-a8bfa09231c8": "Girls Hostel",
 }
 EXTRA_ROOF = "c"  # the traced buildings are dark-roofed from the air
+
+# Outlines in extra-buildings.json that are not buildings from the air.
+NOT_BUILDINGS = {
+    "53ce0520-ebd1-4305-bafa-f02456f6292d",  # the round paved spot in Shubhash Garden (TRACED draws it)
+    "0fb378c1-72a4-4566-a976-98c94920dfa6",  # the shed by the bike parking, 4 m off; TRACED has it in place
+    "2bc2c010-a2f6-43bd-bc7a-a97d3e85f189",  # bare ground across the road from SVNS Hostel
+}
+
+# What neither OSM nor the machine-traced data has, traced by hand from the imagery (z19):
+# (lat, lon) corners. `sub="shelter"`: a sheet roof on posts over parked two-wheelers.
+# OSM's academic block lies 6.6 m north of the imagery while its roads and parking don't, so what
+# belongs to those buildings (first two) is moved by as much and the rest is where the image has it.
+TRACED = [
+    {"what": "shed beside the CS/IT road", "sub": "shelter", "style": "e",
+     "ring": [(22.13707, 82.129336), (22.137074, 82.12938), (22.136878, 82.129396), (22.136874, 82.12935)]},
+    {"what": "blue annexe of Visvesvaraya Hall", "style": "e",
+     "ring": [(22.136376, 82.130563), (22.136379, 82.130633), (22.136227, 82.130638), (22.136225, 82.130567)]},
+    {"what": "dark shed south of the garden", "sub": "shelter", "style": "c",
+     "ring": [(22.135932, 82.129629), (22.135938, 82.129811), (22.135893, 82.129814), (22.135886, 82.129629)]},
+    {"what": "small shed by the bike parking", "sub": "shelter", "style": "e",
+     "ring": [(22.135844, 82.129857), (22.13585, 82.129958), (22.135807, 82.129968), (22.135797, 82.129863)]},
+    {"what": "shed at the edge of the ground", "sub": "shelter", "style": "e",
+     "ring": [(22.135736, 82.129727), (22.135739, 82.129835), (22.135684, 82.129835), (22.135682, 82.129727)]},
+    {"what": "long shed of the car park", "sub": "shelter", "style": "e",
+     "ring": [(22.135879, 82.130182), (22.135886, 82.130224), (22.135679, 82.130343), (22.135662, 82.130298)]},
+    {"what": "round paved spot in Shubhash Garden", "kind": "paver",
+     "ring": [(22.136314 + 0.000045 * y, 82.129713 + 0.0000485 * x) for x, y in
+              ((1, 0), (0.71, 0.71), (0, 1), (-0.71, 0.71), (-1, 0), (-0.71, -0.71), (0, -1), (0.71, -0.71))]},
+    {"what": "path to it", "kind": "paver",
+     "ring": [(22.136291, 82.129741), (22.136306, 82.129758), (22.136252, 82.129818), (22.136236, 82.129797)]},
+]
+
+# Roads OSM draws too straight: way id -> (index of the node to insert after, [(lat, lon), ...]).
+COURSES = {
+    882291961: (1, [(22.13766, 82.129196), (22.1374, 82.129201), (22.137082, 82.129235),
+                    (22.136874, 82.129268), (22.136726, 82.129305)]),  # bends round the shed by the CS/IT Block
+}

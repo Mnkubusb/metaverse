@@ -12,12 +12,12 @@ SPRITE_SIZES = {
     **{k: (1, 1) for k in (
         "grass-a", "grass-b", "grass-c", "grass-d", "lawn", "flowerbed", "court", "paver", "asphalt",
         "road-h", "road-v", "road-x", "road-plain", "mark-p", "mark-bike",
-        "roof-a", "roof-b", "roof-c", "roof-d",
+        "roof-a", "roof-b", "roof-c", "roof-d", "roof-e",
         "wall-a", "wall-b", "wall-c", "wall-d",
         "wallbase-a", "wallbase-b", "wallbase-c", "wallbase-d",
         "window-a", "window-b", "window-c", "window-d",
         "bike", "bin", "cone", "sidewalk")},
-    **{f"roof-{s}-{v}": (1, 1) for s in "abcd" for v in ("tl", "t", "tr", "l", "r", "bl", "b", "br")},
+    **{f"roof-{s}-{v}": (1, 1) for s in "abcde" for v in ("tl", "t", "tr", "l", "r", "bl", "b", "br")},
     "door": (2, 2), "tree-a": (1, 2), "tree-b": (1, 2), "lamp": (1, 2), "bench": (2, 1),
     "car-h-green": (2, 1), "car-h-gray": (2, 1), "car-h-orange": (2, 1),
     "car-v-green": (2, 2), "car-v-gray": (2, 2), "car-v-orange": (2, 2),
@@ -39,6 +39,7 @@ TOP = {"gate-arch"}
 NON_STATIC_OBJECTS = {"door"}
 
 STYLES = ["a", "b", "c", "d"]
+WALLS = {"e": "d"}  # roof styles without walls of their own
 SIGN_W, SIGN_H = 3, 1
 TREE_SPACING = 6
 LAMP_SPACING = 12
@@ -220,6 +221,12 @@ def place_building(lay, grid, feat, style, rng, open_set=None):
     same_inner = lambda x, y: (x, y) in inner  # noqa: E731
     roof_piece = {"corner-tl": "tl", "top": "t", "corner-tr": "tr", "left": "l", "right": "r",
                   "corner-bl": "bl", "bottom": "b", "corner-br": "br"}
+    if feat.sub == "shelter" or (style == "e" and not door):  # from above there is only its roof
+        for (x, y) in sorted(cells):
+            v = ring_variant(same, x, y)
+            lay.put(f"roof-{style}" if v == "inner" else f"roof-{style}-{roof_piece[v]}", x, y)
+        return
+    walls = WALLS.get(style, style)
     for (x, y) in sorted(cells):
         v = ring_variant(same, x, y)
         if v == "inner":
@@ -228,10 +235,10 @@ def place_building(lay, grid, feat, style, rng, open_set=None):
         elif v in ("bottom", "corner-bl", "corner-br"):
             if (x, y) in door_cells:
                 continue
-            key = f"window-{style}" if (x % 3 == 1 and v == "bottom") else f"wallbase-{style}"
+            key = f"window-{walls}" if (x % 3 == 1 and v == "bottom") else f"wallbase-{walls}"
             lay.put(key, x, y)
         else:
-            lay.put(f"wall-{style}", x, y)
+            lay.put(f"wall-{walls}", x, y)
     if door:
         dx, dy = door
         lay.put("door", dx, dy)

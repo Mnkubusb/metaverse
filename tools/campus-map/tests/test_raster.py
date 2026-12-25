@@ -95,3 +95,29 @@ def test_snap45_keeps_pure_diagonals_and_straights():
     from campusmap.raster import snap45
     assert snap45([(0, 0), (5, 5)]) == [(0.5, 0.5), (5.5, 5.5)]
     assert snap45([(0, 3), (9, 3)]) == [(0.5, 3.5), (9.5, 3.5)]
+
+
+def _off(p, line):
+    from campusmap.raster import _dist_to_segment
+    return min(_dist_to_segment(*p, *a, *b) for a, b in zip(line, line[1:]))
+
+
+def test_snap45_true_stays_by_a_gently_sloping_road():
+    from campusmap.raster import snap45
+    road = [(0.5, 0.5), (90.5, 14.5)]
+    assert max(_off(p, road) for p in snap45(road)) > 8          # one diagonal, then straight: far off
+    fine = snap45(road, true=True)
+    assert max(_off(p, road) for p in fine) < 1.6
+    assert fine[0] == road[0] and fine[-1] == road[-1]
+    for (ax, ay), (bx, by) in zip(fine, fine[1:]):               # still only 45 and 90 degree legs, on tile centres
+        assert ax == bx or ay == by or abs(ax - bx) == abs(ay - by)
+        assert ax % 1 == ay % 1 == 0.5 and (ax, ay) != (bx, by)
+
+
+def test_snap45_true_keeps_small_bends_and_simple_roads():
+    from campusmap.raster import snap45
+    bend = [(0.5, 0.5), (1.5, 20.5), (6.5, 30.5)]
+    assert max(_off(p, snap45(bend, true=True)) for p in bend) < 0.8
+    assert snap45([(0, 0), (5, 5)], true=True) == [(0.5, 0.5), (5.5, 5.5)]
+    assert snap45([(0, 3), (9, 3)], true=True) == [(0.5, 3.5), (9.5, 3.5)]
+    assert snap45([(4, 4), (4.1, 4.2)], true=True)               # shorter than a tile: no crash

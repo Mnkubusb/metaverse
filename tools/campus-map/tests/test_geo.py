@@ -156,3 +156,84 @@ def test_extra_buildings_named_merged_and_clipped(monkeypatch):
 def test_inside_point_in_polygon():
     sq = [(0, 0), (1, 0), (1, 1), (0, 1)]
     assert geo.inside(sq, 0.5, 0.5) and not geo.inside(sq, 1.5, 0.5)
+
+
+def test_traced_outlines_become_sheds_and_buildings():
+    traced = [
+        {"what": "bike shed", "sub": "shelter", "style": "e", "ring": [(22.0015, 82.0002), (22.0015, 82.0004), (22.0014, 82.0004), (22.0014, 82.0002)]},
+        {"what": "annexe", "style": "e", "ring": [(22.0012, 82.0002), (22.0012, 82.0004), (22.0011, 82.0004), (22.0011, 82.0002)]},
+        {"what": "paved spot", "kind": "paver", "ring": [(22.0008, 82.0002), (22.0008, 82.0004), (22.0007, 82.0004)]},
+        {"what": "next door", "ring": [(22.0015, 82.0015), (22.0015, 82.0016), (22.0014, 82.0016)]},  # outside the campus
+    ]
+    feats = geo.load_features(campus_osm(), geo.Projector((82.0, 22.0, 82.002, 22.002)), None, traced)
+    added = [f for f in feats if f.osm_id >= geo.TRACED_ID]
+    assert [(f.kind, f.sub, f.style) for f in added] == [("building", "shelter", "e"), ("building", None, "e"), ("paver", None, None)]
+    assert len({f.osm_id for f in added}) == 3 and all(f.points[0] == f.points[-1] for f in added)
+    assert all(f.name is None for f in added)  # unnamed: no door, no rooms
+    # without the list nothing is added
+    assert not [f for f in geo.load_features(campus_osm(), geo.Projector((82.0, 22.0, 82.002, 22.002))) if f.osm_id >= geo.TRACED_ID]
+
+
+def test_false_outlines_are_left_out(monkeypatch):
+    monkeypatch.setattr(geo, "NOT_BUILDINGS", {"tree-crown"})
+    extra = {"buildings": [{"id": "tree-crown", "ring": extra_ring(22.0015, 82.0002)}, {"id": "real", "ring": extra_ring(22.0005, 82.0005)}]}
+    feats = geo.load_features(campus_osm(), geo.Projector((82.0, 22.0, 82.002, 22.002)), extra)
+    assert len([f for f in feats if f.osm_id >= geo.EXTRA_ID]) == 1
+
+
+def test_a_road_can_be_given_its_true_course(monkeypatch):
+    proj = geo.Projector((82.0, 22.0, 82.002, 22.002))
+    monkeypatch.setattr(geo, "COURSES", {22: (0, [(22.0012, 82.0005)])})  # after the way's first node
+    road = next(f for f in geo.load_features(campus_osm(), proj) if f.osm_id == 22)
+    assert road.points == [proj.to_tile(22.001, 82.0002), proj.to_tile(22.0012, 82.0005), proj.to_tile(22.001, 82.0008)]
+
+
+def test_hand_traced_campus_corrections_fit_the_real_data():
+    """The committed corrections against the committed OSM data."""
+    import json
+    here = Path(geo.__file__).resolve().parents[1]
+    osm = json.loads((here / "osm/gec-bilaspur.osm.json").read_text())
+    extra = json.loads((here / "osm/extra-buildings.json").read_text())
+    ids = {b["id"] for b in extra["buildings"]}
+    assert geo.NOT_BUILDINGS <= ids  # still in the data, or the entry is stale
+    ways = {e["id"]: e for e in osm["elements"] if e["type"] == "way"}
+    for way, (after, _) in geo.COURSES.items():
+        assert way in ways and 0 <= after < len(ways[way]["nodes"]) - 1
+    feats = geo.load_features(osm, geo.Projector(), extra, geo.TRACED)
+    added = [f for f in feats if geo.TRACED_ID <= f.osm_id < geo.TRACED_ID + 1000]
+    assert len(added) == len(geo.TRACED)  # none fell outside the campus
+    assert next(f for f in feats if f.name == "CS/IT Annexe").style == "e"
+    from campusmap import raster
+    for shed in (f for f in added if f.kind == "building"):
+        grid = raster.Grid(400, 400)
+        raster.fill_polygon(grid, shed.points, "shed")
+        cells = grid.find("shed")
+        assert cells, shed
+        for other in feats:  # no two buildings share ground
+            if other.kind == "building" and other is not shed:
+                raster.fill_polygon(grid, other.points, "other")
+        assert len(grid.find("shed")) == len(cells), shed
+
+
+def test_campus_roads_keep_their_course_and_miss_the_buildings():
+    """Road centrelines as drawn: near the real line, and never through a building or shed."""
+    import json
+    from campusmap import raster
+    here = Path(geo.__file__).resolve().parents[1]
+    feats = geo.load_features(json.loads((here / "osm/gec-bilaspur.osm.json").read_text()), geo.Projector(),
+                              json.loads((here / "osm/extra-buildings.json").read_text()), geo.TRACED)
+    grid = raster.Grid(362, 383)
+    for f in feats:
+        if f.kind == "building":
+            raster.fill_polygon(grid, f.points, "building")
+    for f in (f for f in feats if f.kind == "road"):
+        assert f.true
+        drawn = raster.snap45(f.points, true=True)
+        for p in drawn:
+            off = min(raster._dist_to_segment(*p, *a, *b) for a, b in zip(f.points, f.points[1:]))
+            assert off < 2.6, (f.osm_id, p, off)
+        for (ax, ay), (bx, by) in zip(drawn, drawn[1:]):
+            n = int(max(abs(bx - ax), abs(by - ay)))
+            for i in range(n + 1):
+                x, y = ax + (bx - ax) * i / max(n, 1), ay + (by - ay) * i / max(n, 1)
+                assert grid.get(int(x), int(y)) != "building", (f.osm_id, x, y)

@@ -237,3 +237,40 @@ def test_outlines_sharing_an_id_are_one_building():
     assert len(spots) == len(set(spots))  # nothing placed twice
     covered = {(p.x, p.y) for p in lay.placements if p.key.startswith(("wall-", "roof-", "wallbase-", "window-"))}
     assert (6, 6) in covered and (14, 6) in covered  # both outlines are part of it
+
+
+def test_blue_sheet_roof_uses_the_white_buildings_walls():
+    b = building("CS/IT Annexe", 5, 5, 13, 11)
+    b.style = "e"
+    lay = layout.build([b, road_h(14.0, 0, 20)], 20, 20, random.Random(1))
+    keys = {p.key for p in lay.placements}
+    assert {"roof-e", "roof-e-tl", "roof-e-b", "wall-d", "wallbase-d", "window-d"} <= keys
+    assert not {"wall-e", "wallbase-e", "window-e"} & keys
+    assert lay.elements["roof-e"].layer == "wall" and lay.elements["roof-e"].static
+    assert all(k in layout.SPRITE_SIZES for k in keys if k.startswith(("roof-", "wall")))
+
+
+def test_shelter_is_all_roof_blocks_and_has_no_door():
+    shed = Feature(kind="building", name=None, points=rect(5, 5, 11, 7), osm_id=3, sub="shelter", style="e")
+    thin = Feature(kind="building", name=None, points=rect(5, 10, 11, 11), osm_id=4, sub="shelter", style="e")
+    lay = layout.build([shed, thin, road_h(15.0, 0, 20)], 20, 20, random.Random(1))
+    cells = {(p.x, p.y): p.key for p in lay.placements if p.key.startswith("roof-e")}
+    assert set(cells) == {(x, y) for x in range(5, 11) for y in (5, 6, 10)}
+    assert cells[5, 5] == "roof-e-tl" and cells[10, 6] == "roof-e-br"
+    assert all(lay.elements[k].static for k in cells.values())
+    assert not lay.doors and not [p for p in lay.placements if p.key.startswith(("wall", "window"))]
+
+
+def test_vehicles_dont_park_inside_a_shelter():
+    lot = Feature(kind="asphalt", name=None, points=rect(4, 4, 16, 12), osm_id=5, sub="motorcycle_parking")
+    shed = Feature(kind="building", name=None, points=rect(5, 5, 11, 7), osm_id=3, sub="shelter", style="e")
+    lay = layout.build([lot, shed, road_h(15.0, 0, 20)], 20, 20, random.Random(1))
+    bikes = placed(lay, "bike")
+    assert bikes and not [b for b in bikes if 5 <= b[0] < 11 and 5 <= b[1] < 7]
+
+
+def test_narrow_blue_annexe_shows_its_roof():
+    annexe = Feature(kind="building", name=None, points=rect(5, 5, 7, 11), osm_id=3, style="e", storeys=1)
+    lay = layout.build([annexe, road_h(15.0, 0, 20)], 20, 20, random.Random(1))
+    assert len([p for p in lay.placements if p.key.startswith("roof-e")]) == 12
+    assert not [p for p in lay.placements if p.key.startswith("wall")]

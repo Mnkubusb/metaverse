@@ -1,17 +1,19 @@
 import * as THREE from 'three';
-import { DOOR_H, DoorGap, PLINTH, STOREY, buildFacade, hipRoof, parapet } from './facade';
+import { DOOR_H, DoorGap, PLINTH, STOREY, buildFacade, hipRoof, parapet, sheetRoof } from './facade';
 import { MeshBuilder, Pt, hash2, offsetRing, openRing, signedArea } from './geometry';
 import { Materials } from './materials';
+import type { ParkedBike } from './vehicles';
 import type { SceneDoor, SceneFeature } from './types';
 
 export { STOREY };
 
-// Wall and roof colours per roof style from the generator (a sandstone, b red tile, c dark, d white).
-const CAMPUS_STYLE: Record<string, { wall: number; band: number; roof: number; roofTex: string }> = {
+// Wall and roof colours per roof style (no roof texture: sheet metal) from the generator (a sandstone, b red tile, c dark, d white, e blue sheet).
+const CAMPUS_STYLE: Record<string, { wall: number; band: number; roof: number; roofTex: string | null }> = {
   a: { wall: 0xe2cfa6, band: 0x9a5a3c, roof: 0xcbb78d, roofTex: 'concrete' },
   b: { wall: 0xefe2c6, band: 0x8f4634, roof: 0xff8f6b, roofTex: 'rooftiles' },
   c: { wall: 0xddd6c4, band: 0x7d4a3a, roof: 0x8a8d8f, roofTex: 'concrete' },
   d: { wall: 0xf4efe2, band: 0x93503a, roof: 0xe4e0d6, roofTex: 'concrete' },
+  e: { wall: 0xf0ebde, band: 0x7f8b99, roof: 0x526ea6, roofTex: null },
 };
 // Painted house fronts of an Indian town.
 const HOUSE_WALLS = [0xf1e3c8, 0xe9c7b0, 0xcfe0d8, 0xf3d9a4, 0xd7dbe8, 0xf0efe9, 0xe6b8a8, 0xc9dcc0, 0xf5e6b8, 0xd9c7e0];
@@ -65,7 +67,8 @@ export function buildBuilding(f: SceneFeature, mats: Materials, door: SceneDoor 
 
   // roof: tiled and sloping where the outline allows, else an overhanging slab with a low wall round it
   const top = height + 0.13;
-  const sloping = style.roofTex === 'rooftiles' && !holes.length && hipRoof(roof, trim, ring, height + 0.07, 0.3);
+  const sloping = style.roofTex === 'rooftiles' && !holes.length && hipRoof(roof, trim, ring, height + 0.07, 0.3)
+    || style.roofTex === null && !holes.length && sheetRoof(roof, trim, ring, height + 0.05, 0.25);
   if (!sloping) {
     const over = f.house ? 0.1 : 0.18;
     const slabRing = offsetRing(ring, over);
@@ -110,7 +113,7 @@ export function buildBuilding(f: SceneFeature, mats: Materials, door: SceneDoor 
   add(trim, mats.plain(style.band, { roughness: 0.85 }));
   add(frames, mats.plain(f.house ? 0x5b4636 : 0xf3f1ea, { roughness: 0.7 }), false);
   add(glass, mats.glass(), false);
-  add(roof, mats.surface(style.roofTex, { tint: style.roof, roughness: 0.9 }));
+  add(roof, style.roofTex === null ? sheetMetal(mats, style.roof) : mats.surface(style.roofTex, { tint: style.roof, roughness: 0.9 }));
   add(dark, mats.plain(0x16181a, { roughness: 0.55 }));
   add(pipes, mats.plain(f.house ? 0x8d8f90 : 0xd9d2c2, { roughness: 0.5 }));
 
@@ -129,6 +132,46 @@ function tank(b: MeshBuilder, cx: number, y: number, cz: number, r: number, h: n
     b.wall(x0, z0, x1, z1, y, y + h);
     b.tri(new THREE.Vector3(cx, y + h + 0.06, cz), new THREE.Vector3(x0, y + h, z0), new THREE.Vector3(x1, y + h, z1));
   }
+}
+
+const sheetMetal = (mats: Materials, colour: number) => mats.plain(colour, { roughness: 0.42, metalness: 0.25 });
+
+/** A shed for two-wheelers: a low sheet roof on posts, open all round, and what is parked in it. */
+export function buildShelter(f: SceneFeature, mats: Materials): (BuiltBuilding & { bikes: ParkedBike[] }) | null {
+  let ring = openRing(f.p);
+  if (ring.length < 3) return null;
+  if (signedArea(ring) > 0) ring = ring.slice().reverse();
+  const EAVE = 1.3, roof = new MeshBuilder(), under = new MeshBuilder(), posts = new MeshBuilder();
+  if (!sheetRoof(roof, under, ring, EAVE, 0.12)) {
+    const r = offsetRing(ring, 0.12);
+    roof.cap(r, [], EAVE + 0.05, 2.5);
+    r.forEach((a, i) => { const b = r[(i + 1) % r.length]!; under.wall(a[0], a[1], b[0], b[1], EAVE - 0.05, EAVE + 0.05, 3); });
+  }
+  const side = (i: number) => { const a = ring[i]!, b = ring[(i + 1) % ring.length]!; return { a, b, long: Math.hypot(b[0] - a[0], b[1] - a[1]) }; };
+  const inner = offsetRing(ring, -0.08);
+  inner.forEach((a, i) => { // a post at each corner and every couple of tiles between
+    const b = inner[(i + 1) % inner.length]!, n = Math.max(1, Math.round(side(i).long / 2.2));
+    for (let k = 0; k < n; k++) { const x = a[0] + (b[0] - a[0]) * k / n, z = a[1] + (b[1] - a[1]) * k / n; posts.box(x - 0.03, 0, z - 0.03, x + 0.03, EAVE, z + 0.03); }
+  });
+  const group = new THREE.Group();
+  for (const [b, m] of [[roof, sheetMetal(mats, f.style === 'e' ? CAMPUS_STYLE.e!.roof : 0x6d6a66)], [under, mats.plain(0x7f8b99, { roughness: 0.8 })], [posts, mats.plain(0x6a7078, { roughness: 0.5, metalness: 0.6 })]] as const) {
+    const mesh = new THREE.Mesh(b.build(), m);
+    mesh.castShadow = mesh.receiveShadow = true;
+    group.add(mesh);
+  }
+  // one row down the middle, side by side across the shed
+  const bikes: ParkedBike[] = [];
+  if (ring.length === 4) {
+    const i = side(0).long >= side(1).long ? 0 : 1, one = side(i), two = side(i + 2), seed = Math.round(ring[0]![0] * 31 + ring[0]![1] * 17);
+    const from: Pt = [(one.a[0] + two.b[0]) / 2, (one.a[1] + two.b[1]) / 2], to: Pt = [(one.b[0] + two.a[0]) / 2, (one.b[1] + two.a[1]) / 2];
+    const n = Math.floor((one.long - 0.5) / 0.55), turn = -Math.atan2(to[1] - from[1], to[0] - from[0]);
+    for (let k = 0; k < n; k++) {
+      if (hash2(seed, 60 + k) < 0.12) continue; // a gap here and there
+      const t = (k + 0.5) / n;
+      bikes.push({ x: from[0] + (to[0] - from[0]) * t, z: from[1] + (to[1] - from[1]) * t, turn: turn + (hash2(seed, 90 + k) - 0.5) * 0.16, colour: [0x1d1f22, 0x7b1e1e, 0x23405e][Math.floor(hash2(seed, 120 + k) * 3)]! });
+    }
+  }
+  return { group, box: new THREE.Box3().setFromObject(group), bikes };
 }
 
 /** Where a house has its door: near the middle of its south-most wall. */

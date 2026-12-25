@@ -203,3 +203,33 @@ export function hipRoof(tiles: MeshBuilder, under: MeshBuilder, ring: Pt[], eave
   under.quad(...(c.map((p) => p.clone().setY(eave - 0.07)).reverse() as [THREE.Vector3, THREE.Vector3, THREE.Vector3, THREE.Vector3]), [0, 0, 1, 1]);
   return true;
 }
+
+/**
+ * A sheet-metal roof with a ridge along the longer side and closed gables; its ribs run from ridge
+ * to eave. Only over four-sided outlines (returns false otherwise, leaving the builders alone).
+ */
+export function sheetRoof(sheets: MeshBuilder, under: MeshBuilder, ring: Pt[], eave: number, over: number): boolean {
+  if (ring.length !== 4) return false;
+  let r = offsetRing(signedArea(ring) > 0 ? ring.slice().reverse() : ring, over);
+  const len = (a: Pt, b: Pt) => Math.hypot(b[0] - a[0], b[1] - a[1]);
+  if (len(ring[0]!, ring[1]!) < 0.6 || len(ring[1]!, ring[2]!) < 0.6 || len(ring[2]!, ring[3]!) < 0.6 || len(ring[3]!, ring[0]!) < 0.6) return false;
+  if (len(r[0]!, r[1]!) < len(r[1]!, r[2]!)) r = [r[1]!, r[2]!, r[3]!, r[0]!]; // long sides first and third
+  const v = (p: Pt, y: number) => new THREE.Vector3(p[0], y, p[1]), mix = (a: THREE.Vector3, b: THREE.Vector3, t: number) => a.clone().lerp(b, t);
+  const mid = (a: Pt, b: Pt): Pt => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+  const rise = Math.min(1, Math.max(0.12, len(r[1]!, r[2]!) * 0.14));
+  const c = r.map((p) => v(p, eave)) as [THREE.Vector3, THREE.Vector3, THREE.Vector3, THREE.Vector3];
+  const m0 = v(mid(r[3]!, r[0]!), eave + rise), m1 = v(mid(r[1]!, r[2]!), eave + rise);
+  for (const [a, b, t0, t1] of [[c[0], c[1], m0, m1], [c[2], c[3], m1, m0]] as const) {
+    sheets.tri(a, b, t1); sheets.tri(a, t1, t0);
+    const up = b.clone().sub(a).cross(t1.clone().sub(a)).normalize().multiplyScalar(0.018), n = Math.max(2, Math.round(a.distanceTo(b) / 0.32)), w = 0.035 / a.distanceTo(b);
+    for (let i = 1; i < n; i++) { // ribs: a low fold each
+      const t = i / n, e = mix(a, b, t).add(up), f = mix(t0, t1, t).add(up), e0 = mix(a, b, t - w), f0 = mix(t0, t1, t - w), e1 = mix(a, b, t + w), f1 = mix(t0, t1, t + w);
+      sheets.tri(e0, e, f); sheets.tri(e0, f, f0); sheets.tri(e, e1, f1); sheets.tri(e, f1, f);
+    }
+  }
+  sheets.tri(c[1], c[2], m1); sheets.tri(c[3], c[0], m0);
+  r.forEach((p, i) => { const q = r[(i + 1) % 4]!; under.wall(p[0], p[1], q[0], q[1], eave - 0.05, eave, 2); });
+  const low = c.map((p) => p.clone().setY(eave - 0.05)).reverse() as [THREE.Vector3, THREE.Vector3, THREE.Vector3, THREE.Vector3];
+  under.quad(...low, [0, 0, 1, 1]);
+  return true;
+}
