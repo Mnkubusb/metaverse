@@ -13,7 +13,7 @@ const root = path.join(here, "..", "..", "..");
 const lib = path.join(here, "..", "lib");
 const outDir = mkdtempSync(path.join(tmpdir(), "world3d-test-"));
 const entry = path.join(outDir, "entry.ts"), out = path.join(outDir, "world3d.mjs");
-const PURE = ["cutouts", "plan", "mask", "flow", "sdf", "branches", "temple", "walkers", "landmarks", "water", "foliage", "stonework", "lanterns", "light", "materials", "clouds", "post", "geometry", "facade", "looks", "buildings", "vehicles", "models", "street", "lamps", "grade", "mirror", "World3D", "softShadows"];
+const PURE = ["cutouts", "plan", "mask", "flow", "sdf", "branches", "temple", "walkers", "landmarks", "water", "foliage", "stonework", "lanterns", "light", "materials", "clouds", "post", "geometry", "facade", "looks", "buildings", "vehicles", "models", "street", "lamps", "grade", "mirror", "World3D", "scene", "softShadows"];
 let passed = 0, failed = 0;
 function check(name, fn) {
   try { fn(); passed++; console.log(`ok ${name}`); }
@@ -1085,10 +1085,44 @@ check("front: a tall glass entrance on the west wall with its Hindi board, open 
   assert.ok(boards.some((t) => /[\u0900-\u097f]/.test(t)));
   for (const z of [2.4, 3, 3.6]) assert.ok(rayHits(b.group, [-6, 0.8, z], [1, 0, 0])[0].point.x > -0.4, `the way in is blocked at ${z}`);
   assert.ok(rayHits(b.group, [-6, 1.5, 3], [1, 0, 0])[0].point.x < -0.6, "no porch");
-  assert.ok(reddish(hexOf(rayHits(b.group, [-6, 1.5, 3], [1, 0, 0])[0])) || boards.length);
+  for (const z of [1.76, 4.24]) assert.ok(reddish(hexOf(rayHits(b.group, [-6, 0.8, z], [1, 0, 0])[0])), "a red frame");
   // a front the wall isn't at: left out rather than hung in the air
   assert.ok(m.buildBuilding(site({ look: "ledges", front: [-9, 2] }), mats, door).box.min.x > -0.6);
   assert.ok(m.buildBuilding(site({ look: "ledges", front: [-1, 40] }), mats, door).box.max.z < 9);
+});
+check("porch: before a door set back between two wings it stands clear of them, its painted wall in sight", () => {
+  const { mats } = slowMats(), p = [[0, 0], [18, 0], [18, 6], [11, 6], [11, 5], [7, 5], [7, 6], [0, 6], [0, 0]];
+  const b = m.buildBuilding(site({ look: "porch", p }), mats, { n: "X", x: 8, y: 3 });
+  const teal = (c) => c.b > c.r * 1.8 && c.g > c.r * 1.5;
+  for (const x of [6.4, 7.5, 10.5, 11.6]) { const h = rayHits(b.group, [x, 0.9, 7.6], [0, 0, -1])[0]; assert.ok(teal(hexOf(h)), `no painted wall at ${x}`); }
+  for (const x of [6, 12]) assert.ok(reddish(hexOf(rayHits(b.group, [x, 0.8, 7], [0, 0, -1])[0])), "a back post is inside the wall");
+  assert.ok(rayHits(b.group, [9, 9, 8.1], [0, -1, 0])[0]?.point.y > 1.4);
+});
+check("grid: the grey tower at its end stands clear of the grid", () => {
+  const { mats } = slowMats(), b = m.buildBuilding(site({ look: "grid", floors: 3 }), mats, { n: "X", x: 8, y: 4 });
+  for (let y = 0.4; y < 4.8; y += 0.23) for (const x of [16.2, 16.7, 17.2]) { const c = hexOf(rayHits(b.group, [x, y, 20], [0, 0, -1])[0]); assert.ok(!reddish(c) && c.r < 0.6, `${x},${y}`); }
+});
+check("the scene: the college gate and the garden's fence and boards, and pillars as they were elsewhere", () => {
+  const { mats } = slowMats(), build = (over) => { const w = m.buildWorld(blank({ width: 40, height: 40, ...over }), mats); w.group.updateMatrixWorld(true); return w; };
+  const hit = (w, from, dir, far = 4) => new m.THREE.Raycaster(new m.THREE.Vector3(...from), new m.THREE.Vector3(...dir), 0, far).intersectObject(w.group, true).filter((h) => h.object.isMesh && !h.object.isInstancedMesh);
+  const pillar = (x) => ({ k: "gate-pillar", x, y: 19, w: 1, h: 2, img: "" }), arch = { k: "gate-arch", x: 10, y: 17, w: 5, h: 2, img: "", t: "A" };
+  const iron = build({ props: [pillar(10), pillar(14), { ...arch, gate: { x0: 10.5, x1: 14.5, z: 20.5, left: 2, right: 2 } }] });
+  assert.ok(hit(iron, [10.5, 1, 24], [0, 0, -1]).length && hit(iron, [9, 0.6, 24], [0, 0, -1]).length, "pillar and wall");
+  assert.ok(hit(iron, [12.5, 2.7, 24], [0, 0, -1]).length, "board"); assert.equal(hit(iron, [12.5, 1, 24], [0, 0, -1], 5).length, 0);
+  const old = build({ props: [pillar(10), pillar(14), arch] });
+  assert.ok(hit(old, [10.5, 1, 24], [0, 0, -1]).length, "pillars elsewhere"); assert.equal(hit(old, [9, 0.6, 24], [0, 0, -1]).length, 0);
+  const lawn = (over) => build({ features: [{ k: "lawn", n: "G", p: [...box(8, 8, 24, 24), [8, 8]], ...over }] });
+  const g = lawn({ gate: [24, 16], hedge: box(8, 8, 24, 24) }), open = lawn({});
+  assert.ok(hit(g, [15.03, 0.4, 5], [0, 0, 1], 5).length); assert.equal(hit(open, [15.03, 0.4, 5], [0, 0, 1], 5).length, 0);
+  assert.equal(hit(g, [27, 0.4, 16], [-1, 0, 0], 5).length, 0, "the garden gate is open");
+  assert.ok(hit(g, [27, 1.6, 16.3], [-1, 0, 0], 5).length, "the board faces out");
+  assert.equal(hit(g, [23.9, 1.6, 12], [0, 0, 1], 2.5).length, 0, "the board is along the fence");
+});
+check("the front pages look at the college gate where it is", () => {
+  const src = readFileSync(path.join(root, "apps/web/components/campus/Campus3D.tsx"), "utf8"), pair = (name) => new RegExp(`${name}: \\[number, number\\] = \\[(\\d+), (\\d+)\\]`).exec(src).slice(1).map(Number);
+  const [ox, oy] = pair("CORE_OFFSET"), [x, y] = pair("COLLEGE_GATE"), g = scene("gec-bilaspur-campus").props.find((p) => p.gate).gate;
+  assert.ok(Math.abs(x + ox - (g.x0 + g.x1) / 2) <= 1 && Math.abs(y + oy - g.z) <= 3, `${x + ox},${y + oy} is not at ${JSON.stringify(g)}`);
+  assert.ok(!/\[76, 96\]/.test(src + readFileSync(path.join(root, "apps/web/components/auth/AuthShell.tsx"), "utf8")));
 });
 check("looks: the campus buildings all build, and within the triangles a phone can take", () => {
   const { mats } = slowMats(), s = scene("gec-bilaspur-campus"), seen = new Set(); let total = 0;
@@ -1115,13 +1149,6 @@ check("garden fence: railing and hedge all round, with an opening at the gate an
   assert.ok(Math.abs(Math.abs(Math.sin(f.board.turn)) - 1) < 1e-6, "it faces across the fence");
   assert.ok(f.iron.pos.length / 9 < 14000);
   assert.ok(m.gardenFence([[0, 0], [1, 0]], [0, 0]) === null);
-  // set back from an outline that a road's pavement overlaps, whichever way round that runs
-  for (const r of [ring, ring.slice().reverse()]) {
-    const g = m.gardenFence(r, [16, 8], 0.9);
-    for (let i = 0; i < g.iron.pos.length; i += 3) { const [x, , z] = g.iron.pos.slice(i, i + 3); assert.ok(x > 0.85 && x < 15.15 && z > 0.85 && z < 11.15, `${x},${z}`); }
-    assert.ok(Math.abs(g.board.x - 15.1) < 0.1);
-  }
-  assert.ok(m.gardenFence(box(0, 0, 1.5, 1.5), [0, 0], 0.9) === null, "no room for one");
 });
 
 console.log(`${passed} checks passed${failed ? `, ${failed} FAILED` : ""}`);

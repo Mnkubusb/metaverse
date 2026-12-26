@@ -115,8 +115,8 @@ class RoomBuilder:
                 self.put("door-in", x, dy + 2, MAIN, (area_id, *ground.spawn))
             front = self.lay.fronts.get(name)
             if front:  # the real way in, through the west wall: people come out by it too
-                for y in (front[1], front[1] + 1):
-                    self.put("door-in", front[0], y, MAIN, (area_id, *ground.spawn))
+                # (the lower of its two tiles: that half of the front is the open doorway)
+                self.put("door-in", front[0], front[1] + 1, MAIN, (area_id, *ground.spawn))
                 ground.exits(MAIN, front[0] - 1, front[1] + 1)
             else:
                 ground.exits(MAIN, dx, dy + 3)

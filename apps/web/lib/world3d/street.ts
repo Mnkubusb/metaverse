@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { MeshBuilder, type Pt, nearOutline, offsetRing, openRing, signedArea } from './geometry';
+import { MeshBuilder, type Pt, openRing, signedArea } from './geometry';
 import type { GateSite } from './types';
 
 // Street furniture made from round and bevelled shapes. Each adds to builders the scene draws in one go.
@@ -97,12 +97,11 @@ export function ironGate(at: GateSite) {
 
 /**
  * A hedge behind an iron railing round a garden, open at the gate nearest to `gate`, with the board
- * over that; `back` tiles in from the outline. Null where there is no room for one.
+ * over that. Null for an outline with no inside.
  */
-export function gardenFence(outline: Pt[], gate: Pt, back = 0) {
-  const plot = openRing(outline), ring = back ? offsetRing(plot, -back) : plot, HALF = 1, inward = signedArea(ring) > 0 ? 1 : -1;
-  if (ring.length < 3 || Math.abs(signedArea(ring)) < 1 || signedArea(ring) * signedArea(plot) < 0) return null;
-  if (back && ring.some((p) => nearOutline(plot, p[0], p[1], back * 0.7))) return null; // turned inside out
+export function gardenFence(outline: Pt[], gate: Pt) {
+  const ring = openRing(outline), HALF = 1, inward = signedArea(ring) > 0 ? 1 : -1;
+  if (ring.length < 3 || Math.abs(signedArea(ring)) < 1) return null;
   const sides = ring.map((a, i) => { const b = ring[(i + 1) % ring.length]!, len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1; return { a, len, ux: (b[0] - a[0]) / len, uz: (b[1] - a[1]) / len }; });
   // the way in: the nearest place on the outline, clear of its corners
   let way = { i: 0, s: 0, d: Infinity };

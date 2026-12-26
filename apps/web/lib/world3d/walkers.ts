@@ -14,6 +14,12 @@ function occupied(scene: SceneData) {
   const { width: W, height: H } = scene, busy = new Uint8Array(W * H);
   const set = (x: number, y: number) => { if (x >= 0 && y >= 0 && x < W && y < H) busy[y * W + x] = 1; };
   for (const p of scene.props) for (let x = p.x; x < p.x + p.w; x++) for (let y = p.y; y < p.y + p.h; y++) set(x, y);
+  for (const { gate: g } of scene.props) if (g) { // the college gate: its boundary walls and open leaves
+    const z = Math.floor(g.z), a = Math.floor(g.x0), b = Math.floor(g.x1);
+    for (let k = 0; k <= g.left; k++) set(a - k, z);
+    for (let k = 0; k <= g.right; k++) set(b + k, z);
+    for (const x of [a, b]) { set(x, z - 1); set(x, z - 2); }
+  }
   const solid = groundMask({ ...scene, doors: [], features: scene.features.filter((f) => f.k === 'building') });
   const { water } = groundMask(scene);
   for (let y = 0; y < solid.h; y++) for (let x = 0; x < solid.w; x++) {

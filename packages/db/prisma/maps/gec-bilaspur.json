@@ -7165,6 +7165,14 @@
    "layer": "topObjects"
   },
   {
+   "id": "campus-block-1x2",
+   "imageUrl": "/campus/block.png",
+   "width": 1,
+   "height": 2,
+   "static": true,
+   "layer": "wall"
+  },
+  {
    "id": "campus-notice-board",
    "imageUrl": "/campus/notice-board.png",
    "width": 2,
@@ -86241,6 +86249,18 @@
    "area": "main"
   },
   {
+   "elementId": "campus-block-1x2",
+   "x": 198,
+   "y": 161,
+   "area": "main"
+  },
+  {
+   "elementId": "campus-block-1x2",
+   "x": 203,
+   "y": 161,
+   "area": "main"
+  },
+  {
    "elementId": "campus-wall-d",
    "x": 197,
    "y": 163,
@@ -88143,15 +88163,6 @@
    "elementId": "campus-door-in",
    "x": 199,
    "y": 141,
-   "area": "main",
-   "toArea": "in-main-building",
-   "toX": 15,
-   "toY": 15
-  },
-  {
-   "elementId": "campus-door-in",
-   "x": 189,
-   "y": 136,
    "area": "main",
    "toArea": "in-main-building",
    "toX": 15,

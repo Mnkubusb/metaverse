@@ -129,7 +129,7 @@ def test_a_front_door_in_the_west_wall_lets_people_in_and_out():
     assert lay.fronts == {"Main Building": (9, 10)}  # the two tiles outside the wall, rows 10 and 11
     areas.RoomBuilder(lay).build()
     mats = {(p.x, p.y) for p in lay.placements if p.key == "door-in" and p.area == "main"}
-    assert {(9, 10), (9, 11)} <= mats and len(mats) == 4  # and the door in the south wall still works
+    assert (9, 11) in mats and (9, 10) not in mats and len(mats) == 3  # the open half; the south door still works
     outs = {p.to for p in lay.placements if p.key == "door-out"}
     assert outs == {("main", 8, 11)}  # people leave by the front
     seen = reach.reachable(lay)
@@ -265,6 +265,37 @@ def test_a_hedged_garden_is_planted_with_trees_you_can_walk_between(campus):
     assert len(real) >= 20
     paving = set(campus.grid.find("paver"))
     assert not {(p.x, p.y + 1) for p in real} & paving
+
+
+def test_the_scene_draws_the_hedge_where_it_blocks(campus):
+    import math
+    from campusmap.raster import _dist_to_segment
+    for lay in (campus, garden(hedged={"Shubhash Garden": (22, 13)})):
+        data = scene.build(lay, "t")
+        assert all(p["row"] for p in data["props"] if p["k"] == "hedge")  # its outline is drawn instead
+        ring = next(f for f in data["features"] if f.get("gate"))["hedge"]
+        assert 4 <= len(ring) <= 30 and ring[0] != ring[-1]
+        sides = list(zip(ring, ring[1:] + ring[:1]))
+        near = lambda x, y: min(_dist_to_segment(x, y, *a, *b) for a, b in sides)  # noqa: E731
+        tiles = {(p.x, p.y) for p in lay.placements if p.key == "hedge"}
+        assert all(near(x + 0.5, y + 0.5) <= 1.2 for x, y in tiles)
+        seen, inner = reach.reachable(lay), 0
+        cx, cy = sum(p[0] for p in ring) / len(ring), sum(p[1] for p in ring) / len(ring)
+        for a, b in sides:  # the middle of the hedge, half a tile in: almost nowhere on open ground
+            n = max(1, int(math.dist(a, b) * 2))
+            for k in range(n):
+                x, y = a[0] + (b[0] - a[0]) * (k + .5) / n, a[1] + (b[1] - a[1]) * (k + .5) / n
+                d = math.dist((x, y), (cx, cy))
+                x, y = x + (cx - x) / d * 0.6, y + (cy - y) / d * 0.6
+                inner += (int(x), int(y)) in seen and math.dist((x, y), lay.hedged["Shubhash Garden"]) > 2.5
+        assert inner <= 14, inner
+
+
+def test_the_gate_leaves_are_in_nobodys_way():
+    lay = small(gate=(10.5, 40))
+    g, blocked = lay.gate, reach.blocked_tiles(lay)
+    for x in (g["x0"], g["x1"]):
+        assert {(int(x), int(g["z"]) - 1), (int(x), int(g["z"]) - 2)} <= blocked
 
 
 def test_the_garden_gate_is_open_beside_its_place(campus):

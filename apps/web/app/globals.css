@@ -203,7 +203,7 @@
   aspect-ratio: 176 / 171;
 }
 /* Hero: drawn 1:1 (32 px tiles, whole device pixels on every screen) and drifting over
-   the campus core: the academic blocks, the sports ground and the main gate. */
+   the campus core: the academic blocks, the sports ground and the main entrance. */
 .campus-map--drift {
   --tile: 32px;
   width: calc(var(--tile) * 176);

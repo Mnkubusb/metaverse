@@ -8,7 +8,10 @@ import { webglAvailable, World3D, type ActorView, type SceneData } from '@/lib/w
 // Keep equal to core_offset() in tools/campus-map/generate.py.
 export const CORE_OFFSET: [number, number] = [117, 48];
 
-// The landing hero's tour: main gate, up past the academic quadrangles, across to the hostels and back.
+/** The college gate on the public road, which the sign-in pages look at. */
+export const COLLEGE_GATE: [number, number] = [84, 114];
+
+// The landing hero's tour: the Main Building's entrance, up past the academic quadrangles, across to the hostels and back.
 const TOUR: [number, number][] = [[76, 98], [71, 84], [58, 70], [70, 58], [88, 62], [98, 82], [88, 100]];
 const TOUR_SPEED = 1.1; // tiles per second
 
@@ -31,7 +34,7 @@ function tourPoint(d: number): { x: number; y: number } {
  * Falls back to the flat map where WebGL is missing, on phones (several megabytes of models for a
  * backdrop), and for people who ask for reduced motion.
  */
-export default function Campus3D({ mode, focus = [76, 96] }: { mode: 'drift' | 'gate'; focus?: [number, number] }) {
+export default function Campus3D({ mode, focus = COLLEGE_GATE }: { mode: 'drift' | 'gate'; focus?: [number, number] }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [flat, setFlat] = useState(false);
   const [ready, setReady] = useState(false);

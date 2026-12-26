@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { DOOR_H, DoorGap, PLINTH, STOREY, buildFacade, hipRoof, parapet, sheetRoof } from './facade';
-import { FRONT_HALF, PORCH_HALF, crossings, domeTower, endTower, glassFront, redPorch } from './fronts';
+import { FRONT_HALF, PORCH_HALF, crossings, domeTower, endTower, glassFront, outermost, redPorch } from './fronts';
 import { MeshBuilder, Pt, hash2, offsetRing, openRing, signedArea } from './geometry';
 import { LOOKS } from './looks';
 import { Materials } from './materials';
@@ -73,10 +73,10 @@ export function buildBuilding(f: SceneFeature, mats: Materials, door: SceneDoor 
     const z = f.front[1] + 1, x = Math.min(...crossings(ring, z, true).filter((v) => Math.abs(v - f.front![0] - 1) < 1.2));
     if (Number.isFinite(x)) west = { x, z };
   }
-  const porch = look?.porch && door && wallZ !== null ? { x: door.x + 1, z: wallZ } : null;
+  const porch = look?.porch && door && wallZ !== null ? { x: door.x + 1, z: outermost(ring, door.x + 1, wallZ, PORCH_HALF), back: wallZ } : null;
   // no windows behind the porch's painted wall, nor in the plain white one south of the glass front
   const plain: DoorGap | undefined = west ? { x0: west.x - 0.7, x1: west.x + 0.7, z0: west.z - FRONT_HALF, z1: west.z + FRONT_HALF + 4 }
-    : porch ? { x0: porch.x - PORCH_HALF, x1: porch.x + PORCH_HALF, z0: porch.z - 0.6, z1: porch.z + 0.6 } : undefined;
+    : porch ? { x0: porch.x - PORCH_HALF, x1: porch.x + PORCH_HALF, z0: porch.back - 0.6, z1: porch.z + 0.3 } : undefined;
 
   const front = f.house && !door ? houseDoorAt(ring, seed) : null;
   const { walls, reveals, trim, frames, glass, dark, pipes, accent } = buildFacade(ring, holes, { floors, house: !!f.house, seed, opening, clear: front ?? undefined, look: f.look, plain });
@@ -141,8 +141,8 @@ export function buildBuilding(f: SceneFeature, mats: Materials, door: SceneDoor 
 
   if (west) group.add(glassFront(west.x, west.z, height, mats));
   if (porch) {
-    group.add(redPorch(porch.x, porch.z, [door!.x + 0.08, door!.x + 1.92], f.n ?? '', mats));
-    const tower = domeTower(porch.x, porch.z, [ring, ...holes], top, style.wall, mats);
+    group.add(redPorch(porch.x, porch.z, porch.back, ring, [door!.x + 0.08, door!.x + 1.92], f.n ?? '', mats));
+    const tower = domeTower(porch.x, porch.back, [ring, ...holes], top, style.wall, mats);
     if (tower) group.add(tower);
   }
   const tower = look?.grid ? endTower(ring, height, mats) : null;

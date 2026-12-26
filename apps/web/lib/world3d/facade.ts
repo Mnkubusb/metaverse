@@ -56,14 +56,14 @@ class Side {
 interface Dressing {
   floors: number; mids: number[]; here: (mid: number, floor: number) => boolean;
   beside: (s0: number, s1: number, y: number, fn: (a: number, b: number) => void) => void;
-  door: readonly [number, number] | null; crate: boolean; chequer: boolean;
+  door: readonly [number, number] | null; bare: readonly [number, number] | null; crate: boolean; chequer: boolean;
 }
 
 /** What a look adds to one stretch of wall. */
 function dress(f: Facade, side: Side, len: number, look: Look, o: Dressing) {
   const height = PLINTH + o.floors * STOREY, floorAt = (fl: number) => PLINTH + fl * STOREY;
   const between = [0.09, ...o.mids.slice(1).map((m, i) => (m + o.mids[i]!) / 2), len - 0.09]; // the wall between windows
-  const clear = (s: number) => !o.door || s < o.door[0] - 0.12 || s > o.door[1] + 0.12;
+  const clear = (s: number) => (!o.door || s < o.door[0] - 0.12 || s > o.door[1] + 0.12) && !(o.bare && s > o.bare[0] - 0.12 && s < o.bare[1] + 0.12);
   if ((look.arches || look.fins) && o.mids.length) for (const s of between) {
     const w = look.fins ? 0.045 : 0.085;
     const foot = clear(s) ? PLINTH : DOOR_H + 0.2;
@@ -211,7 +211,7 @@ export function buildFacade(ring: Pt[], holes: Pt[][], o: { floors: number; hous
         }
       });
 
-      if (look) dress(f, side, len, look, { floors: o.floors, mids, here, beside, door, crate, chequer });
+      if (look) dress(f, side, len, look, { floors: o.floors, mids, here, beside, door, bare, crate, chequer });
 
       // rainwater pipe by a corner
       if (len > 3 && hash2(i, 31, o.seed) < 0.6) {

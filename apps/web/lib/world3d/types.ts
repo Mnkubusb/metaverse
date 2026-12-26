@@ -13,8 +13,9 @@ export interface SceneFeature {
   look?: string;        // buildings: a front of their own (looks.ts)
   front?: Pt;           // buildings: a way in through the west wall; the upper of the two tiles outside it
   gate?: Pt;            // lawns: fenced and hedged, with a gate here
+  hedge?: Pt[];         // lawns: the outline of the hedge that blocks the way (the lawn itself may run under a pavement)
 }
-export interface SceneProp { k: string; x: number; y: number; w: number; h: number; img: string; t?: string; /** the college gate: middles of its pillars, and tiles of wall either side */ gate?: GateSite }
+export interface SceneProp { k: string; x: number; y: number; w: number; h: number; img: string; t?: string; /** the college gate: middles of its pillars, and tiles of wall either side */ gate?: GateSite; /** part of a hedge drawn along a lawn's outline */ row?: boolean }
 export interface GateSite { x0: number; x1: number; z: number; left: number; right: number }
 export interface SceneDoor { n: string; x: number; y: number }
 export interface SceneData {

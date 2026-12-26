@@ -96,15 +96,35 @@ export function glassFront(x: number, zc: number, height: number, mats: Material
 
 export const PORCH_HALF = 3.2;
 const PORCH_DEEP = 2.3;
-/** The wide red porch over a south door at (xc, wallZ), `gap` the doorway itself. Its name board is on the front. */
-export function redPorch(xc: number, wallZ: number, gap: [number, number], name: string, mats: Materials): THREE.Group {
+/** Where a wall within `half` of xc stands furthest south, near a door's own wall at wallZ (which may be set back). */
+export function outermost(ring: Pt[], xc: number, wallZ: number, half: number): number {
+  const near = (z: number) => z >= wallZ && z < wallZ + 2.5;
+  return Math.max(wallZ, ...ring.filter((p) => Math.abs(p[0] - xc) < half && near(p[1])).map((p) => p[1]), ...[-half, half].flatMap((d) => crossings(ring, xc + d).filter(near)));
+}
+
+/**
+ * The wide red porch over a south door in the wall at `backZ`, standing before the walls beside it
+ * (`wallZ`, further out where the door is set back); `gap` is the doorway. Its name board is on the front.
+ */
+export function redPorch(xc: number, wallZ: number, backZ: number, ring: Pt[], gap: [number, number], name: string, mats: Materials): THREE.Group {
   const g = new THREE.Group(), red = new MeshBuilder(), blue = new MeshBuilder();
   const x0 = xc - PORCH_HALF, x1 = xc + PORCH_HALF, z1 = wallZ + PORCH_DEEP;
-  red.bevelBox(x0, 1.56, wallZ - 0.05, x1, 1.92, z1, 0.02, 2);
+  red.bevelBox(x0, 1.56, backZ - 0.05, x1, 1.92, z1, 0.02, 2);
   for (const x of [x0 + 0.2, x1 - 0.2]) for (const z of [wallZ + 0.2, z1 - 0.25]) red.bevelBox(x - 0.13, 0, z - 0.13, x + 0.13, 1.57, z + 0.13, 0.015, 2);
-  for (const [a, b] of [[x0 + 0.05, gap[0]], [gap[1], x1 - 0.05]] as const) blue.wall(a, wallZ + 0.035, b, wallZ + 0.035, 0.02, 1.57, 2);
+  // the wall under it is painted, back into the recess and round its corners
+  ring.forEach((a, i) => {
+    const b = ring[(i + 1) % ring.length]!, len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (len < 0.05 || Math.min(a[1], b[1]) < backZ - 0.6 || Math.max(a[1], b[1]) > wallZ + 0.1) return;
+    const nx = -(b[1] - a[1]) / len * 0.04, nz = (b[0] - a[0]) / len * 0.04, along = (x: number) => (Math.abs(b[0] - a[0]) < 0.05 ? 0 : (x - a[0]) / (b[0] - a[0]));
+    const paint = (lo: number, hi: number) => {
+      const t = [along(lo), along(hi)].sort((p, q) => p - q).map((v) => Math.min(1, Math.max(0, v))) as [number, number];
+      if (t[1] - t[0] > 0.01) blue.wall(a[0] + (b[0] - a[0]) * t[0] + nx, a[1] + (b[1] - a[1]) * t[0] + nz, a[0] + (b[0] - a[0]) * t[1] + nx, a[1] + (b[1] - a[1]) * t[1] + nz, 0.02, 1.57, 2);
+    };
+    if (Math.abs(b[0] - a[0]) < 0.3) { if (a[0] > x0 && a[0] < x1) blue.wall(a[0] + nx, a[1] + nz, b[0] + nx, b[1] + nz, 0.02, 1.57, 2); return; }
+    paint(x0 + 0.05, gap[0]); paint(gap[1], x1 - 0.05);
+  });
   const v = (x: number, z: number) => new THREE.Vector3(x, 1.553, z);
-  blue.quad(v(x0 + 0.05, wallZ), v(x1 - 0.05, wallZ), v(x1 - 0.05, z1 - 0.05), v(x0 + 0.05, z1 - 0.05), [0, 0, 1, 1]); // its ceiling
+  blue.quad(v(x0 + 0.05, backZ), v(x1 - 0.05, backZ), v(x1 - 0.05, z1 - 0.05), v(x0 + 0.05, z1 - 0.05), [0, 0, 1, 1]); // its ceiling
   mesh(g, red, mats.plain(RED, { roughness: 0.75 }));
   mesh(g, blue, mats.plain(0x2f8d9c, { roughness: 0.85 }), false);
   if (name) g.add(lettering(name.toUpperCase(), Math.min(3.4, name.length * 0.2 + 0.6), 0.27, [xc, 1.74, z1 + 0.006], 0, mats, '#a03a30', '#fbf3e4'));
@@ -142,8 +162,9 @@ export function endTower(ring: Pt[], height: number, mats: Materials): THREE.Gro
   const east = Math.max(...ring.map((p) => p[0])), x1 = east - 0.6, x0 = x1 - 1.35, zs = crossings(ring, (x0 + x1) / 2);
   if (zs.length < 2 || zs[zs.length - 1]! - zs[0]! < 2 || x0 - Math.min(...ring.map((p) => p[0])) < 3) return null;
   const g = new THREE.Group(), b = new MeshBuilder(), south = zs[zs.length - 1]!;
-  b.box(x0, 0, south - 1.6, x1, height + 1.2, south + 0.1, 3);
-  b.box(x0 - 0.06, height + 1.2, south - 1.66, x1 + 0.06, height + 1.28, south + 0.16, 3);
+  const face = south + 0.4; // proud of the grid beside it
+  b.box(x0, 0, south - 1.6, x1, height + 1.2, face, 3);
+  b.box(x0 - 0.06, height + 1.2, south - 1.66, x1 + 0.06, height + 1.28, face + 0.06, 3);
   mesh(g, b, mats.surface('concrete', { tint: 0xa9a49a, roughness: 0.95 }));
   return g;
 }

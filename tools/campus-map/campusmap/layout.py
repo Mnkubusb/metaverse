@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from .autotile import ring_variant
 from . import roads
 from .props import PROP_LAYERS, PROP_SIZES
-from .raster import Grid, bbox_of, fill_polygon, stroke_polyline
+from .raster import Grid, _simplify, bbox_of, fill_polygon, stroke_polyline
 
 # w, h in tiles for every sliced sprite (see tools/campus-map/tiles.toml)
 SPRITE_SIZES = {
@@ -82,6 +82,7 @@ class Layout:
     # name -> (x, y): a way in through a west wall; (x, y) and (x, y + 1) are the tiles outside it
     fronts: dict = field(default_factory=dict)
     hedged: dict = field(default_factory=dict)  # garden name -> (x, y) of its gate
+    hedges: dict = field(default_factory=dict)  # garden name -> (outline of the hedged ground, its hedge tiles)
     gate: dict | None = None  # the college gate: middles of its pillars x0, x1, their z, wall tiles left and right
     signs: dict = field(default_factory=dict)
     footprints: dict = field(default_factory=dict)  # building name -> (w, h) of its bbox, for interiors
@@ -329,6 +330,7 @@ def hedge_gardens(lay, grid, features, occupied, hedged):
         gap = min(((a, b) for a in edge for b in edge if a < b and abs(a[0] - b[0]) + abs(a[1] - b[1]) == 1
                    and _through(a, b, edge)), key=lambda ab: far(ab[0]) + far(ab[1]), default=())
         lay.hedged[f.name] = (gx, gy)
+        lay.hedges[f.name] = (outline(lawn), set(edge))
         for x, y in edge:
             occupied.add((x, y))
             if (x, y) not in gap:
@@ -340,6 +342,35 @@ def hedge_gardens(lay, grid, features, occupied, hedged):
                 if (x * 7 + y * 13) % 9:  # a gap here and there
                     lay.put("tree-a" if (x * 5 + y * 3) % 7 < 3 else "tree-b", x, y - 1)
                     occupied.update({(x, y), (x, y - 1)})
+
+
+def outline(cells, tol=0.75):
+    """The outer edge of a set of cells as a ring of few straight sides, within `tol` tiles of theirs."""
+    after = {}
+    for x, y in cells:  # each side with nothing beyond it, the cells on its right
+        for dx, dy, a, b in ((0, -1, (x, y), (x + 1, y)), (1, 0, (x + 1, y), (x + 1, y + 1)),
+                             (0, 1, (x + 1, y + 1), (x, y + 1)), (-1, 0, (x, y + 1), (x, y))):
+            if (x + dx, y + dy) not in cells:
+                after.setdefault(a, []).append(b)
+    rings = []
+    while after:
+        start = min(after)
+        ring, at = [], start
+        while at in after:
+            ring.append(at)
+            ways = after[at]
+            nxt = ways.pop()
+            if not ways:
+                del after[at]
+            at = nxt
+        rings.append(ring)
+    area = lambda r: abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(r, r[1:] + r[:1])))  # noqa: E731
+    ring = max(rings, key=area)
+    # two corners far apart, and as few points as will do between them
+    i = min(range(len(ring)), key=lambda k: sum(ring[k]))
+    ring = ring[i:] + ring[:i]
+    j = max(range(len(ring)), key=lambda k: (ring[k][0] - ring[0][0]) ** 2 + (ring[k][1] - ring[0][1]) ** 2)
+    return _simplify(ring[:j + 1], tol)[:-1] + _simplify(ring[j:] + ring[:1], tol)[:-1]
 
 
 def _through(a, b, edge):
@@ -594,6 +625,10 @@ def main_gate(lay, grid, gate=None):
             and abs(p.y + lay.elements[p.key].height - 1 - foot) <= 1
             and p.x <= ax + w and p.x + lay.elements[p.key].width >= ax)]
     if gate:
+        # its open leaves stand along the road behind the pillars
+        for x in (x0 - 1, x1 + 1):
+            if grid.inside(x, y - 3) and not {(x, y - 2), (x, y - 3)} & _standing(lay, ("gate-",)):
+                lay.put("block-1x2", x, y - 3, w=1, h=2, image_url="/campus/block.png")
         lay.gate = {"x0": x0 - 0.5, "x1": x1 + 1.5, "z": y - 0.5, "left": _gate_wall(lay, grid, x0 - 2, y - 1, -1),
                     "right": _gate_wall(lay, grid, x1 + 2, y - 1, 1)}
         front = lay.fronts.get("Main Building")
@@ -608,9 +643,9 @@ def main_gate(lay, grid, gate=None):
         lay.spawn = ((x0 + x1) // 2, y - 1)
 
 
-def _standing(lay):
-    """Tiles anything but the ground covers."""
-    return {(p.x + dx, p.y + dy) for p in lay.placements if p.area == "main" and lay.elements[p.key].layer != "floor"
+def _standing(lay, but=()):
+    """Tiles anything but the ground covers (and but what starts with a name in `but`)."""
+    return {(p.x + dx, p.y + dy) for p in lay.placements if p.area == "main" and lay.elements[p.key].layer != "floor" and not p.key.startswith(tuple(but))
             for dx in range(lay.elements[p.key].width) for dy in range(lay.elements[p.key].height)}
 
 

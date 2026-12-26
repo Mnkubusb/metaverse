@@ -106,6 +106,7 @@ def build(lay, map_id):
             d["front"] = list(lay.fronts[f.name])
         if f.kind == "lawn" and f.name in lay.hedged:
             d["gate"] = [round(v, 2) for v in lay.hedged[f.name]]
+            d["hedge"] = _pts(lay.hedges[f.name][0])
         if f.width:
             d["w"] = f.width
         if f.sub:
@@ -118,6 +119,7 @@ def build(lay, map_id):
         feats.append(d)
 
     props = []
+    planted = set().union(*(tiles for _, tiles in lay.hedges.values()))  # drawn along their outline
     for p in lay.placements:
         if p.area != "main":
             continue
@@ -127,6 +129,8 @@ def build(lay, map_id):
         d = {"k": p.key, "x": p.x, "y": p.y, "w": e.width, "h": e.height, "img": e.image_url}
         if p.key in lay.signs:
             d["t"] = lay.signs[p.key]
+        if p.key == "hedge" and (p.x, p.y) in planted:
+            d["row"] = True
         if p.key == "gate-arch" and lay.gate:
             d["t"], d["gate"] = GATE_BOARD, lay.gate
         props.append(d)

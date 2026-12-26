@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { BuiltBuilding, STOREY, buildBuilding, buildShelter, signTexture } from './buildings';
-import { FlatBuilder, MeshBuilder, Pt, hash2, noise2, nearOutline, openRing } from './geometry';
+import { FlatBuilder, MeshBuilder, Pt, hash2, noise2 } from './geometry';
 import { Materials } from './materials';
 import type { SceneData, SceneProp } from './types';
 import { hasModel, placeModels, type ModelProp } from './models';
@@ -177,12 +177,11 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
   const boards: { text: string; x: number; z: number; w: number; h: number; y: number; bg?: string; turn?: number }[] = [];
   const lampSpots: Pt[] = [];
 
-  // hedged gardens: the hedge follows their outline here, so the map's single hedge tiles aren't drawn
-  const railings = new MeshBuilder(), whitewash = new MeshBuilder(), leaves = new MeshBuilder(), gardens: Pt[][] = [];
+  // hedged gardens
+  const railings = new MeshBuilder(), whitewash = new MeshBuilder(), leaves = new MeshBuilder();
   for (const f of scene.features) {
-    const fence = f.k === 'lawn' && f.gate ? gardenFence(f.p, f.gate, 0.9) : null; // (the outline runs under the road's pavement)
+    const fence = f.k === 'lawn' && f.gate && f.hedge ? gardenFence(f.hedge, f.gate) : null;
     if (!fence) continue;
-    gardens.push(openRing(f.p));
     railings.join(fence.iron); leaves.join(fence.hedge);
     boards.push({ text: 'सुभाष उद्यान', bg: '#1c55b5', ...fence.board });
   }
@@ -221,7 +220,7 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
     } else if (k === 'bin') {
       litterBin(binGreen, metal, pr.x + 0.5, pr.y + 0.58);
     } else if (k === 'hedge') {
-      if (!gardens.some((g) => nearOutline(g, pr.x + 0.5, pr.y + 0.5, 1.6))) hedge.box(pr.x + 0.04, 0, pr.y + 0.1, pr.x + 0.96, 0.42, pr.y + 0.9, 1.2);
+      if (!pr.row) hedge.box(pr.x + 0.04, 0, pr.y + 0.1, pr.x + 0.96, 0.42, pr.y + 0.9, 1.2);
     } else if (pr.gate) {
       const g = ironGate(pr.gate);
       whitewash.join(g.pillars); railings.join(g.iron);
