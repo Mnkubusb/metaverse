@@ -10,7 +10,7 @@ from, so the 3D view can draw true building outlines, road ribbons and individua
 """
 import math
 
-from .corrections import FLOORS
+from .corrections import FLOORS, GATE_BOARD, LOOK, SHOWS
 from .layout import building_cells
 from .raster import _simplify, snap45
 
@@ -89,7 +89,7 @@ def build(lay, map_id):
                 x0, y0, x1, y1 = min(xs) + 0.12, min(ys) + 0.12, max(xs) + 0.88, max(ys) + 0.88
                 points = [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]
                 d["house"] = True
-            d["floors"] = _floors(f, lay)
+            d["floors"] = max(_floors(f, lay), SHOWS.get(f.name, 0))
             d["style"] = f.style or "d"
             h = list(holes.get(f.name, [])) if f.name else []
             if f.yard:
@@ -100,6 +100,12 @@ def build(lay, map_id):
                 d["holes"] = h
         if f.name:
             d["n"] = f.name
+        if f.kind == "building" and f.name in LOOK:
+            d["look"] = LOOK[f.name]
+        if f.kind == "building" and f.name in lay.fronts:
+            d["front"] = list(lay.fronts[f.name])
+        if f.kind == "lawn" and f.name in lay.hedged:
+            d["gate"] = [round(v, 2) for v in lay.hedged[f.name]]
         if f.width:
             d["w"] = f.width
         if f.sub:
@@ -121,6 +127,8 @@ def build(lay, map_id):
         d = {"k": p.key, "x": p.x, "y": p.y, "w": e.width, "h": e.height, "img": e.image_url}
         if p.key in lay.signs:
             d["t"] = lay.signs[p.key]
+        if p.key == "gate-arch" and lay.gate:
+            d["t"], d["gate"] = GATE_BOARD, lay.gate
         props.append(d)
 
     return {

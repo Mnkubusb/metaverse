@@ -29,6 +29,15 @@ export function openRing(pts: Pt[]): Pt[] {
   return out;
 }
 
+/** Whether (x, y) is within r of a ring's outline. */
+export function nearOutline(ring: Pt[], x: number, y: number, r: number) {
+  return ring.some((a, i) => {
+    const b = ring[(i + 1) % ring.length]!, dx = b[0] - a[0], dy = b[1] - a[1];
+    const t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy || 1)));
+    return Math.hypot(a[0] + dx * t - x, a[1] + dy * t - y) <= r;
+  });
+}
+
 /** Polygon grown outwards by d (negative shrinks), mitred corners. Ring without the closing point. */
 export function offsetRing(ring: Pt[], d: number): Pt[] {
   const n = ring.length;

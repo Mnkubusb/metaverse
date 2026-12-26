@@ -43,11 +43,11 @@ RING_DEPTH = {"Amarkantak Hostel": 3}
 QUADS = {"Civil Ground", "Electrical Quad", "Outdoor Gym"}
 
 # Storeys per building; interiors get one area per floor joined by a stairwell. Only the main
-# academic building has upper floors: its CS/IT side three, the rest of it two. Everything
-# else (hostels, canteen, workshop, the CS/IT annexe shed) is single-storey.
+# academic buildings have upper floors: the CS/IT annexe with its tall grid front three, the rest
+# of them two. Everything else (hostels, canteen, workshop) has rooms on the ground floor only.
 FLOORS = {
-    "CS/IT Block": 3,
-    **{name: 2 for name in ("Main Building", "Visvesvaraya Hall", "Electrical Dept", "Civil Dept",
+    "CS/IT Annexe": 3,
+    **{name: 2 for name in ("CS/IT Block", "Main Building", "Visvesvaraya Hall", "Electrical Dept", "Civil Dept",
                             "Electronics Dept", "Mechanical Dept", "Mining Dept")},
 }
 
@@ -98,3 +98,38 @@ COURSES = {
     860103901: (13, 15, [(22.135448, 82.130387), (22.135559, 82.130309), (22.135702, 82.130205),
                          (22.135826, 82.130135)]),  # west of the car park's paving and shed
 }
+
+# ------------------------------------------------------------------ from pictures of the college
+# Seen in videos people have put online (and on the scale model in the college's entrance hall).
+
+# What a building looks like in 3D (apps/web/lib/world3d/looks.ts): `ledges` white with pairs of long
+# red ledges, `porch` cream with red panels, a wide red porch and a domed tower, `grid` a tall concrete
+# grid towards the garden and a chequered end wall, `worn` plain weathered plaster, `balconies`
+# railed upper balconies, `fins` deep upright fins with green panels.
+LOOK = {
+    **{name: "ledges" for name in ("Main Building", "Electrical Dept", "Mechanical Dept", "Mining Dept")},
+    "CS/IT Block": "porch",
+    "CS/IT Annexe": "grid",
+    "Electronics Dept": "worn",
+    "Civil Dept": "worn",
+    "SVNS Hostel": "worn",
+    "Panchsheel Hostel": "balconies",
+    "Amarkantak Hostel": "fins",
+}
+
+# Storeys to be seen from outside where there are more than have rooms (FLOORS).
+SHOWS = {name: 2 for name in ("Panchsheel Hostel", "Amarkantak Hostel", "SVNS Hostel")}
+
+# The college gate (lat, lon): where the road from the car park meets the public one, on the
+# boundary wall. Two white pillars, an iron gate, and this board over it.
+GATE = (22.135426, 82.130406)
+GATE_BOARD = "शासकीय इंजीनियरिंग महाविद्यालय बिलासपुर"
+
+# Doors that aren't in the middle of the longest south wall: (lat, lon) of the real one.
+DOORS = {"CS/IT Block": (22.136666, 82.128874)}  # under the porch in the middle
+
+# Ways in through a west wall, besides the door every building has in a south wall.
+FRONTS = {"Main Building": (22.136165, 82.13007)}  # the glass front at the corner by the garden
+
+# Fenced and hedged gardens, with the (lat, lon) of their gate.
+HEDGED = {"Shubhash Garden": (22.136154, 82.13002)}  # across the road from the main entrance

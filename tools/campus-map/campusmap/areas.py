@@ -113,7 +113,13 @@ class RoomBuilder:
             # the two paver tiles just below the 2x2 door lead inside; the exit leads to the tile below them
             for x in (dx, dx + 1):
                 self.put("door-in", x, dy + 2, MAIN, (area_id, *ground.spawn))
-            ground.exits(MAIN, dx, dy + 3)
+            front = self.lay.fronts.get(name)
+            if front:  # the real way in, through the west wall: people come out by it too
+                for y in (front[1], front[1] + 1):
+                    self.put("door-in", front[0], y, MAIN, (area_id, *ground.spawn))
+                ground.exits(MAIN, front[0] - 1, front[1] + 1)
+            else:
+                ground.exits(MAIN, dx, dy + 3)
             self.areas.append(ground.area_def())
             below, below_w = ground, w
             for level in range(1, storeys):

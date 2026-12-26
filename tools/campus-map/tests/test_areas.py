@@ -22,11 +22,11 @@ def campus():
 
 
 def test_real_floor_counts():
-    # only the main academic building has upper floors: its CS/IT side three, the rest two
+    # only the academic buildings have upper floors: the tall CS/IT annexe three, the rest two
     from campusmap.corrections import FLOORS
-    assert FLOORS["CS/IT Block"] == 3
-    assert FLOORS["Main Building"] == FLOORS["Mining Dept"] == FLOORS["Visvesvaraya Hall"] == 2
-    for single in ("CS/IT Annexe", "Canteen", "Workshop", "Amarkantak Hostel", "Girls Hostel"):
+    assert FLOORS["CS/IT Annexe"] == 3
+    assert FLOORS["CS/IT Block"] == FLOORS["Main Building"] == FLOORS["Mining Dept"] == FLOORS["Visvesvaraya Hall"] == 2
+    for single in ("Canteen", "Workshop", "Amarkantak Hostel", "Girls Hostel"):
         assert FLOORS.get(single, 1) == 1
 
 

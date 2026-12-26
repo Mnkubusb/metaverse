@@ -26,6 +26,11 @@ Improve the campus on https://www.openstreetmap.org first (building outlines,
 dataset has), `NOT_BUILDINGS` (machine-traced outlines that are really trees or bare ground),
 `COURSES` (roads OSM draws too straight), roof colours, courtyards and floors.
 
+From pictures of the college: `GATE` and `GATE_BOARD` (the college gate), `DOORS` and `FRONTS` (ways in
+that aren't in the middle of the longest south wall), `HEDGED` (fenced gardens and their gate), `LOOK`
+(a building's own front in 3D, drawn by `apps/web/lib/world3d/looks.ts`, `facade.ts` and `fronts.ts`)
+and `SHOWS` (storeys seen from outside where only the ground floor has rooms).
+
 ## Change what is drawn
 
 - Sign text: `campusmap/geo.py` → `ALIASES` (OSM name → short label).

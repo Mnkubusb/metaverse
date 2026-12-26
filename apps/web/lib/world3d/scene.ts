@@ -1,11 +1,11 @@
 import * as THREE from 'three';
 import { BuiltBuilding, STOREY, buildBuilding, buildShelter, signTexture } from './buildings';
-import { FlatBuilder, MeshBuilder, Pt, hash2, noise2 } from './geometry';
+import { FlatBuilder, MeshBuilder, Pt, hash2, noise2, nearOutline, openRing } from './geometry';
 import { Materials } from './materials';
 import type { SceneData, SceneProp } from './types';
 import { hasModel, placeModels, type ModelProp } from './models';
 import { ParkedBike, buildBikes } from './vehicles';
-import { bench, gateway, lampPost, litterBin, signBoard } from './street';
+import { bench, gardenFence, gateway, ironGate, lampPost, litterBin, signBoard } from './street';
 import { BLOSSOMS, Shedding, fallingPetals, blossomTexture, ivyGeometry, leafTexture, leafyMaterial, releaseFoliageTextures, treeModel, windTime } from './foliage';
 import { buildFlag, buildLanterns } from './lanterns';
 import { isCutout } from './cutouts';
@@ -141,7 +141,7 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
     if (f.k !== 'building') continue;
     if (f.sub === 'shelter') {
       const shed = buildShelter(f, mats);
-      if (shed) { buildings.push(shed); group.add(shed.group); bikes.push(...shed.bikes); }
+      if (shed) { buildings.push(shed); group.add(shed.group); }
       continue;
     }
     const door = f.n ? doorByName.get(f.n) : undefined;
@@ -174,8 +174,19 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
   const canopyBlue = new MeshBuilder(), canopyRed = new MeshBuilder();
   const sprites: SceneProp[] = [];
   const modelProps: ModelProp[] = [];
-  const boards: { text: string; x: number; z: number; w: number; h: number; y: number; bg?: string }[] = [];
+  const boards: { text: string; x: number; z: number; w: number; h: number; y: number; bg?: string; turn?: number }[] = [];
   const lampSpots: Pt[] = [];
+
+  // hedged gardens: the hedge follows their outline here, so the map's single hedge tiles aren't drawn
+  const railings = new MeshBuilder(), whitewash = new MeshBuilder(), leaves = new MeshBuilder(), gardens: Pt[][] = [];
+  for (const f of scene.features) {
+    const fence = f.k === 'lawn' && f.gate ? gardenFence(f.p, f.gate, 0.9) : null; // (the outline runs under the road's pavement)
+    if (!fence) continue;
+    gardens.push(openRing(f.p));
+    railings.join(fence.iron); leaves.join(fence.hedge);
+    boards.push({ text: 'सुभाष उद्यान', bg: '#1c55b5', ...fence.board });
+  }
+  const collegeGate = scene.props.some((p) => p.gate);
 
   for (const pr of scene.props) {
     const k = pr.k;
@@ -210,7 +221,13 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
     } else if (k === 'bin') {
       litterBin(binGreen, metal, pr.x + 0.5, pr.y + 0.58);
     } else if (k === 'hedge') {
-      hedge.box(pr.x + 0.04, 0, pr.y + 0.1, pr.x + 0.96, 0.42, pr.y + 0.9, 1.2);
+      if (!gardens.some((g) => nearOutline(g, pr.x + 0.5, pr.y + 0.5, 1.6))) hedge.box(pr.x + 0.04, 0, pr.y + 0.1, pr.x + 0.96, 0.42, pr.y + 0.9, 1.2);
+    } else if (pr.gate) {
+      const g = ironGate(pr.gate);
+      whitewash.join(g.pillars); railings.join(g.iron);
+      boards.push({ text: pr.t ?? '', bg: '#1c55b5', ...g.board });
+    } else if (k === 'gate-pillar' && collegeGate) {
+      continue; // (part of it)
     } else if (k.startsWith('gate-arch')) {
       const x0 = pr.x + 0.1, x1 = pr.x + pr.w - 0.1, z = pr.y + pr.h - 0.5;
       gateway(gate, gateTrim, x0, x1, z);
@@ -349,6 +366,9 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
   addSolid(gate, mats.surface('plaster', { tint: 0xb4514a, roughness: 0.85 }));
   if (!gate.empty) blockers.push(group.children[group.children.length - 1]!);
   addSolid(gateTrim, mats.surface('concrete', { tint: 0xf0e6d2, roughness: 0.85 }));
+  addSolid(leaves, mats.surface('lawn', { tint: 0xe4ffc4, roughness: 1 }));
+  addSolid(railings, mats.plain(0x23262a, { roughness: 0.6, metalness: 0.5 }));
+  addSolid(whitewash, mats.surface('plaster', { tint: 0xf4f1e8, roughness: 0.9 }));
   const parked = buildBikes(bikes, mats);
   if (parked) group.add(parked);
   for (const [b, colour] of [[canopyBlue, 0x4e78a8], [canopyRed, 0xb04a3c]] as const) {
@@ -367,6 +387,7 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
     const mat = mats.sign(tex);
     const mesh = new THREE.Mesh(signBoard(bd.w, bd.h), mat);
     mesh.position.set(bd.x, bd.y, bd.z);
+    mesh.rotation.y = bd.turn ?? 0;
     mesh.castShadow = true;
     group.add(mesh);
     disposables.push(mesh.geometry);

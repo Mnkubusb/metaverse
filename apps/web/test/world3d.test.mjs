@@ -2,6 +2,7 @@
 // Run: node apps/web/test/world3d.test.mjs
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -12,12 +13,15 @@ const root = path.join(here, "..", "..", "..");
 const lib = path.join(here, "..", "lib");
 const outDir = mkdtempSync(path.join(tmpdir(), "world3d-test-"));
 const entry = path.join(outDir, "entry.ts"), out = path.join(outDir, "world3d.mjs");
-const PURE = ["cutouts", "plan", "mask", "flow", "sdf", "branches", "temple", "walkers", "landmarks", "water", "foliage", "stonework", "lanterns", "light", "materials", "clouds", "post", "geometry", "facade", "buildings", "vehicles", "models", "street", "lamps", "grade", "mirror", "World3D", "softShadows"];
+const PURE = ["cutouts", "plan", "mask", "flow", "sdf", "branches", "temple", "walkers", "landmarks", "water", "foliage", "stonework", "lanterns", "light", "materials", "clouds", "post", "geometry", "facade", "looks", "buildings", "vehicles", "models", "street", "lamps", "grade", "mirror", "World3D", "softShadows"];
 let passed = 0, failed = 0;
 function check(name, fn) {
   try { fn(); passed++; console.log(`ok ${name}`); }
   catch (err) { failed++; console.log(`FAIL ${name}\n     ${String(err?.message ?? err).split("\n")[0]}`); }
 }
+
+// (name boards are painted on a canvas, which node doesn't have)
+globalThis.document ??= { createElement: () => ({ width: 1, height: 1, getContext: () => new Proxy({}, { get: (t, k) => k in t ? t[k] : k === "measureText" ? (s) => ({ width: s.length * 9 }) : () => ({ addColorStop() {} }), set: (t, k, v) => { t[k] = v; return true; } }) }) };
 
 const m = {};
 try {
@@ -920,11 +924,9 @@ check("sheet roof: a ridge along the longer side, every face looking up or out, 
   assert.equal(m.sheetRoof(new m.MeshBuilder(), new m.MeshBuilder(), [[0, 0], [4, 0], [2, 3]], 1, 0.1), false); // not four-sided
   assert.equal(m.sheetRoof(new m.MeshBuilder(), new m.MeshBuilder(), [[0, 0], [4, 0], [4, 0.1], [0, 0.1]], 1, 0.1), false); // no width
 });
-check("shelter: a blue sheet roof on posts, open at the sides, with bikes parked under it and none outside", () => {
+check("shelter: a blue sheet roof on posts, open at the sides, with nothing parked under it", () => {
   const { mats } = slowMats(), f = { k: "building", sub: "shelter", style: "e", floors: 1, p: quadAt(10, 10, 16.3, 11.7, 0.04) };
-  const s = m.buildShelter(f, mats); assert.ok(s && s.bikes.length >= 6);
-  const inside = (x, z) => m.pointIn ? m.pointIn(f.p, x, z) : x > 9.9 && x < 16.4 && z > 9.8 && z < 11.9;
-  for (const b of s.bikes) assert.ok(inside(b.x, b.z));
+  const s = m.buildShelter(f, mats); assert.ok(s && !s.bikes);
   assert.ok(s.box.min.y >= -0.01 && s.box.max.y > 1.3 && s.box.max.y < 2.6);
   // open: a line across it at waist height mostly hits nothing
   s.group.updateMatrixWorld(true); let hits = 0;
@@ -1003,6 +1005,123 @@ check("sky light: redone when the sun has moved or night falls, not every time i
   assert.equal(m.skyChanged(a, { ...a, night: true }), true);
   assert.equal(m.skyChanged(a, { ...a, indoors: true }), true);
   assert.equal(m.skyChanged({ ...a, indoors: true }, { sun: new V(1, 0, 0), night: true, indoors: true }), false);
+});
+
+const GOLD = ["bc41ca3b9d34a5db", "1f9f076464b1db65", "aaffb7cd8c0c874f"];
+
+// ------------------------------------------------------------ the college's own buildings (looks.ts)
+const LOOK_NAMES = ["ledges", "porch", "grid", "worn", "balconies", "fins"];
+const lookFacade = (look, over = {}) => m.buildFacade(ccw(box(0, 0, 18, 6)), [], { floors: 2, house: false, seed: 3, opening: { x0: 8, x1: 10, z0: 5.5, z1: 6.5 }, look, ...over });
+const southOf = (b, z, y0 = -9, y1 = 99) => { let n = 0; for (let i = 0; i < b.pos.length; i += 3) if (b.pos[i + 2] > z && b.pos[i + 1] > y0 && b.pos[i + 1] < y1) n++; return n; };
+const triangles = (group) => { let n = 0; group.traverse((o) => { if (o.isMesh) n += (o.geometry.index?.count ?? o.geometry.attributes.position.count) / 3; }); return n; };
+const rayHits = (group, from, dir, far = 99) => { group.updateMatrixWorld(true); return new m.THREE.Raycaster(new m.THREE.Vector3(...from), new m.THREE.Vector3(...dir), 0, far).intersectObject(group, true); };
+const hexOf = (hit) => hit.object.material.color;
+const reddish = (c) => c.r > 0.2 && c.r > c.g * 2.2 && c.r > c.b * 2.2;
+
+check("facade: every building without a look of its own is built exactly as before", () => {
+  const r = ccw(box(0, 0, 12, 8)), hole = box(4, 3, 8, 5);
+  const got = [{ floors: 2, house: false, seed: 3, opening: { x0: 5, x1: 7, z0: 7.5, z1: 8.5 } }, { floors: 1, house: true, seed: 8, opening: null }, { floors: 3, house: false, seed: 11, opening: null }].map((o) => {
+    const f = m.buildFacade(r, [hole], o), h = createHash("sha256");
+    for (const k of ["walls", "reveals", "trim", "frames", "glass", "dark", "pipes"]) for (const l of [f[k].pos, f[k].nor, f[k].uv]) h.update(k + l.map((v) => v.toFixed(3)).join());
+    assert.ok(f.accent.empty);
+    return h.digest("hex").slice(0, 16);
+  });
+  assert.deepEqual(got, GOLD);
+  const plain = m.buildFacade(r, [], { floors: 2, house: false, seed: 3, opening: null }), odd = m.buildFacade(r, [], { floors: 2, house: false, seed: 3, opening: null, look: "no-such-look" });
+  assert.deepEqual(odd.trim.pos, plain.trim.pos);
+});
+check("looks: each is sound, differs from the plain front, and leaves the doorway and the pavement free", () => {
+  const plain = lookFacade(undefined);
+  for (const look of LOOK_NAMES) for (const floors of [1, 2, 3]) {
+    const f = lookFacade(look, { floors });
+    for (const [name, b] of Object.entries(f)) {
+      if (!b.pos) continue;
+      sound(b, `${look} ${name}`);
+      for (let i = 0; i < b.pos.length; i += 9) {
+        const c = [0, 1, 2].map((k) => (b.pos[i + k] + b.pos[i + 3 + k] + b.pos[i + 6 + k]) / 3);
+        assert.ok(!(c[0] > 8.02 && c[0] < 9.98 && c[1] < 1.45 && c[2] > 5.7), `${look}: ${name} in the doorway`);
+      }
+      for (let i = 0; i < b.pos.length; i += 3) { const [x, y, z] = b.pos.slice(i, i + 3), out = Math.max(-x, x - 18, -z, z - 6); assert.ok(out < (y < 1.2 ? 0.13 : 0.62), `${look}: ${name} sticks out ${out.toFixed(2)} at ${y.toFixed(2)}`); }
+    }
+    assert.ok(look === "worn" || floors !== 2 || JSON.stringify(f.trim.pos) !== JSON.stringify(plain.trim.pos), look);
+    for (const ring of [box(0, 0, 0.6, 0.6), [[0, 0], [4, 0], [2, 3]]]) for (const b of Object.values(m.buildFacade(ccw(ring), [], { floors, house: false, seed: 1, opening: null, look }))) if (b.pos) sound(b, look);
+  }
+});
+check("ledges: a pair of long ledges to every row of windows, but none across the plain wall by the entrance", () => {
+  const f = lookFacade("ledges"), at = (y0, y1) => southOf(f.trim, 6.12, y0, y1);
+  for (const fl of [0, 1]) { const sill = m.PLINTH + fl * m.STOREY + 0.42; assert.ok(at(sill - 0.2, sill - 0.02) > 0, `below row ${fl}`); assert.ok(at(sill + 0.6, sill + 0.85) > 0, `above row ${fl}`); }
+  const g = lookFacade("ledges", { plain: { x0: 12, x1: 18, z0: 5.5, z1: 6.5 } });
+  for (let i = 0; i < g.trim.pos.length; i += 3) assert.ok(!(g.trim.pos[i] > 12.05 && g.trim.pos[i] < 17.9 && g.trim.pos[i + 2] > 6.12 && g.trim.pos[i + 1] > 0.3), "a ledge on the plain wall");
+  const front = g.openings.filter((o) => o.nz > 0.9 && o.x > 12);
+  assert.ok(front.length && front.every((o) => o.y > 1.3), "windows upstairs only");
+});
+check("grid: deep concrete cells over the garden side and a chequered west wall, instead of windows", () => {
+  const f = lookFacade("grid", { floors: 3 });
+  assert.equal(f.openings.filter((o) => o.nz > 0.9).length, 0);
+  assert.equal(f.openings.filter((o) => o.nx < -0.9).length, 0);
+  assert.ok(f.openings.some((o) => o.nz < -0.9), "the back keeps its windows");
+  assert.ok(southOf(f.walls, 6.25, 1.6) > 200);
+  const red = area(f.accent, (a, b, c, n) => n[0] < -0.99 && Math.abs(a.x) < 0.02), wall = 6 * (3 * m.STOREY);
+  assert.ok(red > wall * 0.35 && red < wall * 0.62, `${red} of ${wall}`);
+  assert.ok(f.walls.pos.length / 9 < 6000);
+});
+const site = (over) => ({ k: "building", n: "X", style: "d", floors: 2, p: [...box(0, 0, 18, 6), [0, 0]], ...over });
+check("porch: a wide red porch over the door one can walk under, and a domed tower on the roof behind it", () => {
+  const { mats } = slowMats(), door = { n: "X", x: 8, y: 4 };
+  const b = m.buildBuilding(site({ look: "porch" }), mats, door), plain = m.buildBuilding(site({}), mats, door);
+  assert.ok(b.box.max.y > plain.box.max.y + 0.5);
+  assert.ok(reddish(hexOf(rayHits(b.group, [6.5, 1.75, 20], [0, 0, -1])[0])), "red fascia");
+  for (const x of [6.2, 9, 11.8]) { const h = rayHits(b.group, [x, 0.8, 20], [0, 0, -1])[0]; assert.ok(h.point.z < 6.2, `something stands before the wall at ${x}`); }
+  assert.ok(rayHits(b.group, [6, 9, 7.5], [0, -1, 0])[0]?.point.y > 1.4 && rayHits(b.group, [12, 9, 7.5], [0, -1, 0])[0]?.point.y > 1.4);
+  assert.ok(m.buildBuilding(site({ look: "porch", p: [...box(6, 0, 12, 1.5), [6, 0]] }), mats, { n: "X", x: 8, y: -0.5 }).box.min.z > -1, "a tower no deeper than its building");
+  assert.ok(m.buildBuilding(site({ look: "porch" }), mats, undefined));
+});
+check("front: a tall glass entrance on the west wall with its Hindi board, open below, only where one is asked for", () => {
+  const { mats } = slowMats(), door = { n: "X", x: 8, y: 4 };
+  const b = m.buildBuilding(site({ look: "ledges", front: [-1, 2] }), mats, door), without = m.buildBuilding(site({ look: "ledges" }), mats, door);
+  assert.ok(b.box.min.x < -0.8 && without.box.min.x > -0.6);
+  assert.ok(b.box.max.y >= without.box.max.y - 0.01);
+  const boards = []; b.group.traverse((o) => { if (o.isMesh && o.userData.text) boards.push(o.userData.text); });
+  assert.ok(boards.some((t) => /[\u0900-\u097f]/.test(t)));
+  for (const z of [2.4, 3, 3.6]) assert.ok(rayHits(b.group, [-6, 0.8, z], [1, 0, 0])[0].point.x > -0.4, `the way in is blocked at ${z}`);
+  assert.ok(rayHits(b.group, [-6, 1.5, 3], [1, 0, 0])[0].point.x < -0.6, "no porch");
+  assert.ok(reddish(hexOf(rayHits(b.group, [-6, 1.5, 3], [1, 0, 0])[0])) || boards.length);
+  // a front the wall isn't at: left out rather than hung in the air
+  assert.ok(m.buildBuilding(site({ look: "ledges", front: [-9, 2] }), mats, door).box.min.x > -0.6);
+  assert.ok(m.buildBuilding(site({ look: "ledges", front: [-1, 40] }), mats, door).box.max.z < 9);
+});
+check("looks: the campus buildings all build, and within the triangles a phone can take", () => {
+  const { mats } = slowMats(), s = scene("gec-bilaspur-campus"), seen = new Set(); let total = 0;
+  for (const f of s.features) if (f.k === "building" && f.look) { seen.add(f.look); const b = m.buildBuilding(f, mats, s.doors.find((d) => d.n === f.n)); assert.ok(b, f.n); const n = triangles(b.group); assert.ok(n < 60000, `${f.n}: ${n}`); total += n; b.group.traverse((o) => { if (o.isMesh) for (const v of o.geometry.attributes.position.array) assert.ok(Number.isFinite(v), f.n); }); }
+  assert.deepEqual([...seen].sort(), LOOK_NAMES.slice().sort());
+  assert.ok(total < 350000, `${total}`);
+});
+check("iron gate: white pillars and open leaves with the way through free, walls beside, the board high over it", () => {
+  const g = m.ironGate({ x0: 4.5, x1: 9.5, z: 5.5, left: 3, right: 0 });
+  for (const [n, b] of Object.entries({ pillars: g.pillars, iron: g.iron })) sound(b, n);
+  const inWay = (b) => { for (let i = 0; i < b.pos.length; i += 3) { const [x, y] = b.pos.slice(i, i + 3); if (x > 5.2 && x < 8.8 && y < 2) return true; } return false; };
+  assert.ok(!inWay(g.pillars) && !inWay(g.iron));
+  const xs = g.pillars.pos.filter((_, i) => i % 3 === 0); assert.ok(Math.min(...xs) < 1.3 && Math.min(...xs) > 0.9 && Math.max(...xs) < 10.1);
+  assert.ok(g.board.y > 2.2 && g.board.w > 3 && g.board.w <= 5.2);
+  assert.ok(m.ironGate({ x0: 0.5, x1: 2, z: 1, left: 0, right: 0 }).board.w > 0);
+});
+check("garden fence: railing and hedge all round, with an opening at the gate and nothing anywhere else open", () => {
+  const ring = box(0, 0, 16, 12), f = m.gardenFence(ring, [16, 8]);
+  sound(f.iron); sound(f.hedge);
+  const near = (b, x, z, r) => { for (let i = 0; i < b.pos.length; i += 3) if (Math.hypot(b.pos[i] - x, b.pos[i + 2] - z) < r) return true; return false; };
+  assert.ok(!near(f.hedge, 16, 8, 0.8));
+  for (const [x, z] of [[8, 0], [0, 6], [8, 12], [16, 2], [16, 11]]) assert.ok(near(f.iron, x, z, 0.6) && near(f.hedge, x, z, 1.4), `${x},${z}`);
+  assert.ok(Math.abs(f.board.x - 16) < 0.6 && Math.abs(f.board.z - 8) < 0.6 && f.board.y > 1.3);
+  assert.ok(Math.abs(Math.abs(Math.sin(f.board.turn)) - 1) < 1e-6, "it faces across the fence");
+  assert.ok(f.iron.pos.length / 9 < 14000);
+  assert.ok(m.gardenFence([[0, 0], [1, 0]], [0, 0]) === null);
+  // set back from an outline that a road's pavement overlaps, whichever way round that runs
+  for (const r of [ring, ring.slice().reverse()]) {
+    const g = m.gardenFence(r, [16, 8], 0.9);
+    for (let i = 0; i < g.iron.pos.length; i += 3) { const [x, , z] = g.iron.pos.slice(i, i + 3); assert.ok(x > 0.85 && x < 15.15 && z > 0.85 && z < 11.15, `${x},${z}`); }
+    assert.ok(Math.abs(g.board.x - 15.1) < 0.1);
+  }
+  assert.ok(m.gardenFence(box(0, 0, 1.5, 1.5), [0, 0], 0.9) === null, "no room for one");
 });
 
 console.log(`${passed} checks passed${failed ? `, ${failed} FAILED` : ""}`);

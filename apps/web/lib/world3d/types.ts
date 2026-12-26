@@ -10,8 +10,12 @@ export interface SceneFeature {
   floors?: number;
   holes?: Pt[][];
   house?: boolean;
+  look?: string;        // buildings: a front of their own (looks.ts)
+  front?: Pt;           // buildings: a way in through the west wall; the upper of the two tiles outside it
+  gate?: Pt;            // lawns: fenced and hedged, with a gate here
 }
-export interface SceneProp { k: string; x: number; y: number; w: number; h: number; img: string; t?: string }
+export interface SceneProp { k: string; x: number; y: number; w: number; h: number; img: string; t?: string; /** the college gate: middles of its pillars, and tiles of wall either side */ gate?: GateSite }
+export interface GateSite { x0: number; x1: number; z: number; left: number; right: number }
 export interface SceneDoor { n: string; x: number; y: number }
 export interface SceneData {
   id: string;

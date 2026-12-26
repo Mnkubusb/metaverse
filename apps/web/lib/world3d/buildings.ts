@@ -1,11 +1,14 @@
 import * as THREE from 'three';
 import { DOOR_H, DoorGap, PLINTH, STOREY, buildFacade, hipRoof, parapet, sheetRoof } from './facade';
+import { FRONT_HALF, PORCH_HALF, crossings, domeTower, endTower, glassFront, redPorch } from './fronts';
 import { MeshBuilder, Pt, hash2, offsetRing, openRing, signedArea } from './geometry';
+import { LOOKS } from './looks';
 import { Materials } from './materials';
-import type { ParkedBike } from './vehicles';
+import { signTexture } from './signs';
 import type { SceneDoor, SceneFeature } from './types';
 
 export { STOREY };
+export { releaseSignTextures, signTexture } from './signs';
 
 // Wall and roof colours per roof style (no roof texture: sheet metal) from the generator (a sandstone, b red tile, c dark, d white, e blue sheet).
 const CAMPUS_STYLE: Record<string, { wall: number; band: number; roof: number; roofTex: string | null }> = {
@@ -41,10 +44,13 @@ export function buildBuilding(f: SceneFeature, mats: Materials, door: SceneDoor 
   const floors = Math.max(1, f.floors ?? 1);
   const height = PLINTH + floors * STOREY;
   const seed = Math.round(ring[0]![0] * 31 + ring[0]![1] * 17);
-  const style = f.house
+  const look = (f.look && LOOKS[f.look]) || null;
+  let style = f.house
     ? { wall: HOUSE_WALLS[Math.floor(hash2(seed, 7) * HOUSE_WALLS.length)]!, band: hash2(seed, 9) < 0.5 ? 0x8a5a44 : 0x6d7f8a,
         roof: hash2(seed, 3) < 0.25 ? 0xff9a78 : 0xd8d4c8, roofTex: hash2(seed, 3) < 0.25 ? 'rooftiles' : 'concrete' }
     : CAMPUS_STYLE[f.style ?? 'd'] ?? CAMPUS_STYLE.d!;
+
+  if (look) style = { ...style, wall: look.wall, band: look.band };
 
   const roof = new MeshBuilder();
 
@@ -61,8 +67,19 @@ export function buildBuilding(f: SceneFeature, mats: Materials, door: SceneDoor 
   }
   const opening: DoorGap | null = door && wallZ !== null ? { x0: door.x + 0.08, x1: door.x + 1.92, z0: wallZ - 0.45, z1: wallZ + 0.45 } : null;
 
+  // the way in through the west wall, where that wall runs beside the tiles outside it
+  let west: { x: number; z: number } | null = null;
+  if (f.front) {
+    const z = f.front[1] + 1, x = Math.min(...crossings(ring, z, true).filter((v) => Math.abs(v - f.front![0] - 1) < 1.2));
+    if (Number.isFinite(x)) west = { x, z };
+  }
+  const porch = look?.porch && door && wallZ !== null ? { x: door.x + 1, z: wallZ } : null;
+  // no windows behind the porch's painted wall, nor in the plain white one south of the glass front
+  const plain: DoorGap | undefined = west ? { x0: west.x - 0.7, x1: west.x + 0.7, z0: west.z - FRONT_HALF, z1: west.z + FRONT_HALF + 4 }
+    : porch ? { x0: porch.x - PORCH_HALF, x1: porch.x + PORCH_HALF, z0: porch.z - 0.6, z1: porch.z + 0.6 } : undefined;
+
   const front = f.house && !door ? houseDoorAt(ring, seed) : null;
-  const { walls, reveals, trim, frames, glass, dark, pipes } = buildFacade(ring, holes, { floors, house: !!f.house, seed, opening, clear: front ?? undefined });
+  const { walls, reveals, trim, frames, glass, dark, pipes, accent } = buildFacade(ring, holes, { floors, house: !!f.house, seed, opening, clear: front ?? undefined, look: f.look, plain });
   walls.join(reveals);
 
   // roof: tiled and sloping where the outline allows, else an overhanging slab with a low wall round it
@@ -117,8 +134,19 @@ export function buildBuilding(f: SceneFeature, mats: Materials, door: SceneDoor 
   add(dark, mats.plain(0x16181a, { roughness: 0.55 }));
   add(pipes, mats.plain(f.house ? 0x8d8f90 : 0xd9d2c2, { roughness: 0.5 }));
 
-  if (door) group.add(entrance(door, wallZ ?? door.y + 2, f.n ?? '', mats, style.wall, style.band));
+  if (look) add(accent, mats.plain(look.accent, { roughness: 0.8 }));
+
+  if (door) group.add(entrance(door, wallZ ?? door.y + 2, f.n ?? '', mats, style.wall, style.band, !!porch));
   else if (front) houseDoor(group, front, mats, seed);
+
+  if (west) group.add(glassFront(west.x, west.z, height, mats));
+  if (porch) {
+    group.add(redPorch(porch.x, porch.z, [door!.x + 0.08, door!.x + 1.92], f.n ?? '', mats));
+    const tower = domeTower(porch.x, porch.z, [ring, ...holes], top, style.wall, mats);
+    if (tower) group.add(tower);
+  }
+  const tower = look?.grid ? endTower(ring, height, mats) : null;
+  if (tower) group.add(tower);
 
   const box = new THREE.Box3().setFromObject(group);
   return { group, box };
@@ -136,8 +164,8 @@ function tank(b: MeshBuilder, cx: number, y: number, cz: number, r: number, h: n
 
 const sheetMetal = (mats: Materials, colour: number) => mats.plain(colour, { roughness: 0.42, metalness: 0.25 });
 
-/** A shed for two-wheelers: a low sheet roof on posts, open all round, and what is parked in it. */
-export function buildShelter(f: SceneFeature, mats: Materials): (BuiltBuilding & { bikes: ParkedBike[] }) | null {
+/** A shed: a low sheet roof on posts, open all round. */
+export function buildShelter(f: SceneFeature, mats: Materials): BuiltBuilding | null {
   let ring = openRing(f.p);
   if (ring.length < 3) return null;
   if (signedArea(ring) > 0) ring = ring.slice().reverse();
@@ -159,19 +187,7 @@ export function buildShelter(f: SceneFeature, mats: Materials): (BuiltBuilding &
     mesh.castShadow = mesh.receiveShadow = true;
     group.add(mesh);
   }
-  // one row down the middle, side by side across the shed
-  const bikes: ParkedBike[] = [];
-  if (ring.length === 4) {
-    const i = side(0).long >= side(1).long ? 0 : 1, one = side(i), two = side(i + 2), seed = Math.round(ring[0]![0] * 31 + ring[0]![1] * 17);
-    const from: Pt = [(one.a[0] + two.b[0]) / 2, (one.a[1] + two.b[1]) / 2], to: Pt = [(one.b[0] + two.a[0]) / 2, (one.b[1] + two.a[1]) / 2];
-    const n = Math.floor((one.long - 0.5) / 0.55), turn = -Math.atan2(to[1] - from[1], to[0] - from[0]);
-    for (let k = 0; k < n; k++) {
-      if (hash2(seed, 60 + k) < 0.12) continue; // a gap here and there
-      const t = (k + 0.5) / n;
-      bikes.push({ x: from[0] + (to[0] - from[0]) * t, z: from[1] + (to[1] - from[1]) * t, turn: turn + (hash2(seed, 90 + k) - 0.5) * 0.16, colour: [0x1d1f22, 0x7b1e1e, 0x23405e][Math.floor(hash2(seed, 120 + k) * 3)]! });
-    }
-  }
-  return { group, box: new THREE.Box3().setFromObject(group), bikes };
+  return { group, box: new THREE.Box3().setFromObject(group) };
 }
 
 /** Where a house has its door: near the middle of its south-most wall. */
@@ -197,38 +213,8 @@ function houseDoor(group: THREE.Group, at: { x: number; z: number }, mats: Mater
   group.add(mesh);
 }
 
-const signCache = new Map<string, THREE.CanvasTexture>();
-/** Frees the GPU copies of the name-board textures (they upload again when next drawn). */
-export const releaseSignTextures = () => signCache.forEach((t) => t.dispose());
-/** Painted name board: white capitals on the dark green of Indian institutional signage. */
-export function signTexture(text: string, aspect: number, bg = '#1e6248', fg = '#fafaf6') {
-  const key = `${text}|${aspect.toFixed(2)}|${bg}`;
-  let tex = signCache.get(key);
-  if (tex) return tex;
-  const h = 128, w = Math.round(h * aspect);
-  const c = document.createElement('canvas');
-  c.width = w; c.height = h;
-  const g = c.getContext('2d')!;
-  g.fillStyle = bg;
-  g.fillRect(0, 0, w, h);
-  g.strokeStyle = 'rgba(255,255,255,0.75)';
-  g.lineWidth = 5;
-  g.strokeRect(9, 9, w - 18, h - 18);
-  g.fillStyle = fg;
-  g.textAlign = 'center';
-  g.textBaseline = 'middle';
-  let size = 62;
-  do { g.font = `700 ${size}px "Atkinson Hyperlegible", system-ui, sans-serif`; size -= 3; } while (g.measureText(text).width > w - 44 && size > 18);
-  g.fillText(text, w / 2, h / 2 + 3);
-  tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
-  signCache.set(key, tex);
-  return tex;
-}
-
 /** The way in: a recessed vestibule behind the cut doorway, double doors, a canopy on columns and the name board. */
-function entrance(door: SceneDoor, wallZ: number, name: string, mats: Materials, wallTint: number, band: number) {
+function entrance(door: SceneDoor, wallZ: number, name: string, mats: Materials, wallTint: number, band: number, porch = false) {
   const g = new THREE.Group();
   const x0 = door.x + 0.08, x1 = door.x + 1.92, zBack = wallZ - 0.85, zFront = wallZ + 0.03;
   const inner = new MeshBuilder(), wood = new MeshBuilder(), conc = new MeshBuilder(), brass = new MeshBuilder();
@@ -247,8 +233,8 @@ function entrance(door: SceneDoor, wallZ: number, name: string, mats: Materials,
   // canopy on two columns, over a paved landing
   const cz0 = wallZ - 0.04, cz1 = wallZ + 1.2;
   conc.cap([[x0, zBack], [x1, zBack], [x1, zFront], [x0, zFront]], [], 0.03, 2);
-  conc.bevelBox(x0 - 0.35, DOOR_H + 0.02, cz0, x1 + 0.35, DOOR_H + 0.15, cz1, 0.02, 3);
-  for (const cx of [x0 - 0.22, x1 + 0.22]) { // columns, with a foot and a head
+  if (!porch) conc.bevelBox(x0 - 0.35, DOOR_H + 0.02, cz0, x1 + 0.35, DOOR_H + 0.15, cz1, 0.02, 3);
+  if (!porch) for (const cx of [x0 - 0.22, x1 + 0.22]) { // columns, with a foot and a head
     conc.bevelBox(cx - 0.08, 0, cz1 - 0.29, cx + 0.08, DOOR_H + 0.02, cz1 - 0.13, 0.025, 3);
     conc.bevelBox(cx - 0.105, 0, cz1 - 0.315, cx + 0.105, 0.14, cz1 - 0.105, 0.015, 3);
     conc.bevelBox(cx - 0.105, DOOR_H - 0.07, cz1 - 0.315, cx + 0.105, DOOR_H + 0.02, cz1 - 0.105, 0.015, 3);
@@ -264,7 +250,7 @@ function entrance(door: SceneDoor, wallZ: number, name: string, mats: Materials,
   add(brass, mats.plain(0xc9a24a, { roughness: 0.3, metalness: 1 }), false);
   add(conc, mats.surface('concrete', { tint: 0xf0ece2, roughness: 0.9 }));
   // name board standing on the canopy's front edge
-  if (name) {
+  if (name && !porch) {
     const w = Math.min(3.4, Math.max(1.9, name.length * 0.17 + 0.5)), h = 0.42;
     const board = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mats.sign(signTexture(name.toUpperCase(), w / h)));
     board.position.set(mid, DOOR_H + 0.15 + h / 2 + 0.02, cz1 - 0.04);

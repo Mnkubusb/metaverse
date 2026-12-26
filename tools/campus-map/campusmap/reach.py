@@ -43,6 +43,11 @@ def reachable_count(lay):
     return len(_flood(lay))
 
 
+def reachable(lay, area="main"):
+    """Every tile a player can get to in an area, from its spawn."""
+    return _flood(lay, area)
+
+
 def unreachable_doors(lay):
     seen = _flood(lay)
     return [name for (name, dx, dy) in lay.doors if (dx, dy + 2) not in seen]

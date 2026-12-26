@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { MeshBuilder, Pt, hash2, offsetRing, signedArea } from './geometry';
+import { LOOKS, type Look } from './looks';
 import { LIT_CELLS, WINDOW_CELLS } from './materials';
 
 export const STOREY = 1.25;   // tiles per floor
@@ -13,7 +14,7 @@ export interface DoorGap { x0: number; x1: number; z0: number; z1: number }
 /** A window: middle of its sill line on the wall's face, which way it looks, its size, and the room behind it. */
 export interface Window { x: number; y: number; z: number; nx: number; nz: number; w: number; h: number; depth: number; cell: number }
 export interface Facade {
-  walls: MeshBuilder; reveals: MeshBuilder; trim: MeshBuilder; frames: MeshBuilder; glass: MeshBuilder; dark: MeshBuilder; pipes: MeshBuilder;
+  walls: MeshBuilder; reveals: MeshBuilder; trim: MeshBuilder; frames: MeshBuilder; glass: MeshBuilder; dark: MeshBuilder; pipes: MeshBuilder; /** the second colour of a look */ accent: MeshBuilder;
   openings: Window[];
 }
 
@@ -52,6 +53,63 @@ class Side {
   }
 }
 
+interface Dressing {
+  floors: number; mids: number[]; here: (mid: number, floor: number) => boolean;
+  beside: (s0: number, s1: number, y: number, fn: (a: number, b: number) => void) => void;
+  door: readonly [number, number] | null; crate: boolean; chequer: boolean;
+}
+
+/** What a look adds to one stretch of wall. */
+function dress(f: Facade, side: Side, len: number, look: Look, o: Dressing) {
+  const height = PLINTH + o.floors * STOREY, floorAt = (fl: number) => PLINTH + fl * STOREY;
+  const between = [0.09, ...o.mids.slice(1).map((m, i) => (m + o.mids[i]!) / 2), len - 0.09]; // the wall between windows
+  const clear = (s: number) => !o.door || s < o.door[0] - 0.12 || s > o.door[1] + 0.12;
+  if ((look.arches || look.fins) && o.mids.length) for (const s of between) {
+    const w = look.fins ? 0.045 : 0.085;
+    const foot = clear(s) ? PLINTH : DOOR_H + 0.2;
+    if (foot < height - 0.2) side.bar(f.walls, s - w, s + w, foot, height - 0.08, 0.1);
+    if (look.fins && foot < height - 0.2) side.bar(f.walls, s - w, s + w, Math.max(foot, 1.25), height - 0.08, 0.26, 0.1);
+  }
+  if (look.arches || look.fins) for (let fl = 1; fl < o.floors; fl++) for (const mid of o.mids) {
+    if (!o.here(mid, fl)) continue;
+    const y = floorAt(fl);
+    if (look.fins) { side.bar(f.accent, mid - WIDE / 2, mid + WIDE / 2, Math.max(y - 0.1, DOOR_H + 0.02), y + 0.3, 0.05); continue; }
+    side.bar(f.accent, mid - WIDE / 2, mid + WIDE / 2, y + 0.08, y + 0.28, 0.04);
+    const top = y + SILL + TALL, fan = (to: MeshBuilder, cy: number, rx: number, ry: number, out: number, from: number, till: number, n: number) => {
+      for (let k = 0; k < n; k++) to.tri(side.at(mid, cy, out), ...[k, k + 1].map((q) => { const t = from + (till - from) * q / n; return side.at(mid + Math.cos(t) * rx, cy + Math.sin(t) * ry, out); }) as [THREE.Vector3, THREE.Vector3]);
+    };
+    fan(f.walls, y + 0.18, 0.065, 0.065, 0.045, 0, Math.PI * 2, 12);  // a disc on the panel
+    fan(f.dark, top, WIDE / 2, 0.13, 0.006, 0, Math.PI, 8);           // the arch over the window
+  }
+  if (look.balconies && len > 5) for (let fl = 1; fl < o.floors; fl++) {
+    const y = floorAt(fl);
+    o.beside(0.05, len - 0.05, y - 0.05, (s0, s1) => {
+      side.bar(f.trim, s0, s1, y - 0.05, y + 0.03, 0.5);
+      for (const h of [0.2, 0.4]) side.bar(f.frames, s0, s1, y + h, y + h + 0.03, 0.49, 0.46);
+      const n = Math.max(1, Math.round((s1 - s0) / 0.4));
+      for (let k = 0; k <= n; k++) { const s = s0 + 0.015 + (s1 - s0 - 0.03) * k / n; side.bar(f.frames, s - 0.012, s + 0.012, y + 0.03, y + 0.4, 0.49, 0.46); }
+    });
+  }
+  if (o.crate) {
+    // pierced panels at the ground, then deep cells up to the roof, their front edges painted
+    for (let s = 0.3; s < len - 0.3; s += 0.27) if (!o.door || s + 0.16 < o.door[0] - 0.4 || s > o.door[1] + 0.4) for (let r = 0; r < 3; r++) side.panel(f.dark, s, s + 0.15, 0.62 + r * 0.24, 0.76 + r * 0.24, 0.006, 1);
+    const y0 = 1.72, y1 = height - 0.12, rows = Math.round((y1 - y0) / 0.52), cols = Math.max(1, Math.round((len - 0.2) / 0.56));
+    if (rows < 1) return;
+    const edge = (s0: number, s1: number, h0: number, h1: number) => { side.bar(f.walls, s0, s1, h0, h1, 0.34); side.panel(f.accent, s0, s1, h0, h1, 0.343, 1); };
+    for (let c = 0; c <= cols; c++) { const s = 0.1 + (len - 0.2) * c / cols; edge(s - 0.025, s + 0.025, y0, y1); }
+    for (let r = 0; r <= rows; r++) { const h = y0 + (y1 - y0) * r / rows; edge(0.075, len - 0.075, h - 0.025, h + 0.025); }
+    for (let c = 0; c < cols; c++) for (let r = 0; r < rows; r++) {
+      const s = 0.1 + (len - 0.2) * (c + 0.5) / cols, h = y0 + (y1 - y0) * r / rows;
+      if ((c * 7 + r * 3) % 5) side.panel(f.dark, s - 0.17, s + 0.17, h + 0.1, h + 0.4, 0.006, 1);
+    }
+  }
+  if (o.chequer) {
+    const cols = Math.max(2, Math.round(len / 0.8)), rows = Math.max(2, Math.round((height - PLINTH) / 0.42)), dy = (height - 0.08 - PLINTH) / rows;
+    for (let c = 0; c < cols; c++) for (let r = 0; r < rows; r++) if ((c + r) % 2) side.panel(f.accent, len * c / cols, len * (c + 1) / cols, PLINTH + dy * r, PLINTH + dy * (r + 1), 0.012, 1);
+    if (height > 1.4) for (const s of [0.06, len - 0.06]) side.bar(f.accent, s - 0.06, s + 0.06, 1.25, height, 0.2);
+  }
+}
+
 const rising = (values: number[]) => [...values].sort((a, b) => a - b).filter((v, i, all) => !i || v - all[i - 1]! > 1e-6);
 
 /**
@@ -59,8 +117,9 @@ const rising = (values: number[]) => [...values].sort((a, b) => a - b).filter((v
  * (recessed frames and glass, sills, sunshades), a plinth, floor bands, rainwater pipes and a few
  * air conditioners. `ring` runs so that its walls face out, `holes` (courtyards) the other way.
  */
-export function buildFacade(ring: Pt[], holes: Pt[][], o: { floors: number; house: boolean; seed: number; opening: DoorGap | null; /** foot of a painted door that wants no window behind it */ clear?: { x: number; z: number } }): Facade {
-  const f: Facade = { walls: new MeshBuilder(), reveals: new MeshBuilder(), trim: new MeshBuilder(), frames: new MeshBuilder(), glass: new MeshBuilder(), dark: new MeshBuilder(), pipes: new MeshBuilder(), openings: [] };
+export function buildFacade(ring: Pt[], holes: Pt[][], o: { floors: number; house: boolean; seed: number; opening: DoorGap | null; /** foot of a painted door that wants no window behind it */ clear?: { x: number; z: number }; /** name in LOOKS */ look?: string; /** walls in here have no ledges, and no windows downstairs */ plain?: DoorGap }): Facade {
+  const look = (o.look && LOOKS[o.look]) || null;
+  const f: Facade = { walls: new MeshBuilder(), reveals: new MeshBuilder(), trim: new MeshBuilder(), frames: new MeshBuilder(), glass: new MeshBuilder(), dark: new MeshBuilder(), pipes: new MeshBuilder(), accent: new MeshBuilder(), openings: [] };
   const height = PLINTH + o.floors * STOREY;
   let n = 0; // windows so far: each gets its own luck
   const wallsOf = (r: Pt[], outer: boolean) => {
@@ -71,6 +130,8 @@ export function buildFacade(ring: Pt[], holes: Pt[][], o: { floors: number; hous
       const side = new Side(a, b, len, run), gap = outer && o.opening ? clipToRect(a, b, o.opening) : null;
       const door = gap && ([gap[0] * len, gap[1] * len] as const);
       run += len;
+      const blank = outer && o.plain ? clipToRect(a, b, o.plain) : null, bare = blank && ([blank[0] * len, blank[1] * len] as const);
+      const crate = !!look?.grid && outer && len > 2 && side.nz > 0.9, chequer = !!look?.grid && outer && len > 2 && side.nx < -0.9;
       /** calls back for the stretches of s0..s1 that aren't the doorway, for things at height y */
       const beside = (s0: number, s1: number, y: number, fn: (a: number, b: number) => void) => {
         if (!door || y >= DOOR_H || door[1] <= s0 || door[0] >= s1) { fn(s0, s1); return; }
@@ -78,11 +139,19 @@ export function buildFacade(ring: Pt[], holes: Pt[][], o: { floors: number; hous
         if (s1 - door[1] > 0.02) fn(door[1], s1);
       };
 
-      const count = Math.max(0, Math.floor((len - 0.5) / (o.house ? 1.3 : 1.15)));
+      /** the same, leaving out a plain stretch too */
+      const along = (y: number, fn: (a: number, b: number) => void) => beside(0, len, y, (s0, s1) => {
+        if (!bare || bare[1] <= s0 || bare[0] >= s1) { fn(s0, s1); return; }
+        if (bare[0] - s0 > 0.02) fn(s0, bare[0]);
+        if (s1 - bare[1] > 0.02) fn(bare[1], s1);
+      });
+
+      const count = crate || chequer ? 0 : Math.max(0, Math.floor((len - 0.5) / (o.house ? 1.3 : 1.15)));
       const mids = Array.from({ length: count }, (_, k) => ((k + 0.5) / count) * len);
       const sills = Array.from({ length: o.floors }, (_, fl) => PLINTH + fl * STOREY + SILL);
       const here = (mid: number, floor: number) => !(door && floor === 0 && mid + WIDE / 2 > door[0] - 0.1 && mid - WIDE / 2 < door[1] + 0.1)
-        && !(o.clear && floor === 0 && Math.hypot(side.at(mid, 0).x - o.clear.x, side.at(mid, 0).z - o.clear.z) < WIDE / 2 + 0.32);
+        && !(o.clear && floor === 0 && Math.hypot(side.at(mid, 0).x - o.clear.x, side.at(mid, 0).z - o.clear.z) < WIDE / 2 + 0.32)
+        && !(bare && floor === 0 && mid > bare[0] && mid < bare[1]);
 
       // the wall itself, cut into a grid along the edges of its openings
       const xs = rising([0, len, ...mids.flatMap((m) => [m - WIDE / 2, m + WIDE / 2]), ...(door ?? [])]);
@@ -99,6 +168,7 @@ export function buildFacade(ring: Pt[], holes: Pt[][], o: { floors: number; hous
       beside(0, len, 0, (s0, s1) => side.bar(f.trim, s0, s1, 0, PLINTH + 0.02, 0.03));
       for (let fl = 1; fl <= o.floors; fl++) {
         const y = PLINTH + fl * STOREY;
+        if ((look?.ledges || crate || chequer) && fl < o.floors) continue;
         beside(0, len, y - 0.07, (s0, s1) => side.bar(f.trim, s0, s1, y - 0.07, y + (fl === o.floors ? 0 : 0.05), 0.03));
       }
 
@@ -132,13 +202,16 @@ export function buildFacade(ring: Pt[], holes: Pt[][], o: { floors: number; hous
           }
         }
         // one long sunshade (chajja) over the row, on brackets
-        if (any && !o.house) {
+        if (any && look?.ledges) for (const h of [y - 0.13, top + 0.08]) along(h, (s0, s1) => side.bar(f.trim, s0, s1, h, h + 0.055, h < 1.2 ? 0.125 : 0.2));
+        if (any && !o.house && !(look?.ledges || look?.arches || look?.fins)) {
           beside(0.02, len - 0.02, top + 0.09, (s0, s1) => {
             side.bar(f.trim, s0, s1, top + 0.09, top + 0.135, 0.22);
             for (let k = 0; k + 1 < mids.length; k++) { const s = (mids[k]! + mids[k + 1]!) / 2; if (k % 2 === 0 && s > s0 && s < s1) side.bar(f.trim, s - 0.02, s + 0.02, top + 0.02, top + 0.09, 0.14); }
           });
         }
       });
+
+      if (look) dress(f, side, len, look, { floors: o.floors, mids, here, beside, door, crate, chequer });
 
       // rainwater pipe by a corner
       if (len > 3 && hash2(i, 31, o.seed) < 0.6) {

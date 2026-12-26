@@ -40,7 +40,7 @@ from pathlib import Path
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from campusmap import areas, emit, geo, layout, places, props, reach, scene, textures  # noqa: E402
+from campusmap import areas, corrections, emit, geo, layout, places, props, reach, scene, textures  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 PUBLIC = ROOT / "apps/web/public/campus"
@@ -77,7 +77,9 @@ def build_campus():
         # without the outline nothing is clipped: neighbouring institutions and housing come back
         sys.exit(f"{OSM}: campus outline (way {geo.CAMPUS_WAY}) missing; it may have been remapped on OSM")
     features = geo.load_features(osm, proj, json.loads(EXTRA.read_text()), geo.TRACED)
-    lay = layout.build(features, proj.width, proj.height, random.Random(42))
+    tiles = lambda places: {name: proj.to_tile(*at) for name, at in places.items()}  # noqa: E731
+    lay = layout.build(features, proj.width, proj.height, random.Random(42), gate=proj.to_tile(*corrections.GATE),
+                       doors=tiles(corrections.DOORS), fronts=tiles(corrections.FRONTS), hedged=tiles(corrections.HEDGED))
     rooms = areas.RoomBuilder(lay)
     return MAP_ID, MAP_NAME, THUMB, lay, rooms, rooms.build()
 

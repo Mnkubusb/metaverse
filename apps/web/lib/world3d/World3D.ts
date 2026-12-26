@@ -3,6 +3,7 @@ import { Sky } from 'three/examples/jsm/objects/Sky.js';
 import { Character, CharacterFactory } from './characters';
 import { Materials } from './materials';
 import { releaseSignTextures } from './buildings';
+import { releaseEmblem } from './fronts';
 import { BuiltInterior, buildInterior, releaseTileTextures } from './interior';
 import { releaseModelTemplates } from './models';
 import { releaseBikeGeometry } from './vehicles';
@@ -740,6 +741,7 @@ export class World3D {
     releaseSceneTextures();
     releaseStonework();
     releaseSignTextures();
+    releaseEmblem();
     releaseTileTextures();
     releaseModelTemplates();
     releaseBikeGeometry();
