@@ -204,7 +204,7 @@ def test_other_lawns_and_no_corrections_stay_open():
 
 def test_the_scene_tells_the_garden_gate():
     f = next(f for f in scene.build(garden(hedged={"Shubhash Garden": (22, 13)}), "t")["features"] if f["k"] == "lawn")
-    assert f["gate"] == [22, 13]
+    assert f["gate"] == [22, 13] and f["t"] == corrections.GARDEN_BOARDS["Shubhash Garden"]
     assert "gate" not in next(f for f in scene.build(garden(), "t")["features"] if f["k"] == "lawn")
 
 

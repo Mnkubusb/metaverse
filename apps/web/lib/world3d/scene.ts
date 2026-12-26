@@ -183,7 +183,7 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
     const fence = f.k === 'lawn' && f.gate && f.hedge ? gardenFence(f.hedge, f.gate) : null;
     if (!fence) continue;
     railings.join(fence.iron); leaves.join(fence.hedge);
-    boards.push({ text: 'सुभाष उद्यान', bg: '#1c55b5', ...fence.board });
+    if (f.t) boards.push({ text: f.t, bg: '#1c55b5', ...fence.board });
   }
   const collegeGate = scene.props.some((p) => p.gate);
 

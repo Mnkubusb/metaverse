@@ -1112,8 +1112,9 @@ check("the scene: the college gate and the garden's fence and boards, and pillar
   const old = build({ props: [pillar(10), pillar(14), arch] });
   assert.ok(hit(old, [10.5, 1, 24], [0, 0, -1]).length, "pillars elsewhere"); assert.equal(hit(old, [9, 0.6, 24], [0, 0, -1]).length, 0);
   const lawn = (over) => build({ features: [{ k: "lawn", n: "G", p: [...box(8, 8, 24, 24), [8, 8]], ...over }] });
-  const g = lawn({ gate: [24, 16], hedge: box(8, 8, 24, 24) }), open = lawn({});
+  const g = lawn({ gate: [24, 16], hedge: box(8, 8, 24, 24), t: "G" }), open = lawn({});
   assert.ok(hit(g, [15.03, 0.4, 5], [0, 0, 1], 5).length); assert.equal(hit(open, [15.03, 0.4, 5], [0, 0, 1], 5).length, 0);
+  assert.equal(hit(lawn({ gate: [24, 16], hedge: box(8, 8, 24, 24) }), [27, 1.6, 16.3], [-1, 0, 0], 5).length, 0, "no name, no board");
   assert.equal(hit(g, [27, 0.4, 16], [-1, 0, 0], 5).length, 0, "the garden gate is open");
   assert.ok(hit(g, [27, 1.6, 16.3], [-1, 0, 0], 5).length, "the board faces out");
   assert.equal(hit(g, [23.9, 1.6, 12], [0, 0, 1], 2.5).length, 0, "the board is along the fence");

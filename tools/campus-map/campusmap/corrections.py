@@ -67,7 +67,7 @@ NOT_BUILDINGS = {
 }
 
 # What neither OSM nor the machine-traced data has, traced by hand from the imagery (z19):
-# (lat, lon) corners. `sub="shelter"`: a sheet roof on posts over parked two-wheelers.
+# (lat, lon) corners. `sub="shelter"`: a sheet roof on posts, open all round.
 # OSM's academic block lies 6.6 m north of the imagery while its roads and parking don't, so what
 # belongs to those buildings (first two) is moved by as much and the rest is where the image has it.
 TRACED = [
@@ -133,3 +133,4 @@ FRONTS = {"Main Building": (22.136165, 82.13007)}  # the glass front at the corn
 
 # Fenced and hedged gardens, with the (lat, lon) of their gate.
 HEDGED = {"Shubhash Garden": (22.136154, 82.13002)}  # across the road from the main entrance
+GARDEN_BOARDS = {"Shubhash Garden": "सुभाष उद्यान"}  # over that gate

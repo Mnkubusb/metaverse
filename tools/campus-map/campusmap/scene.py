@@ -10,7 +10,7 @@ from, so the 3D view can draw true building outlines, road ribbons and individua
 """
 import math
 
-from .corrections import FLOORS, GATE_BOARD, LOOK, SHOWS
+from .corrections import FLOORS, GARDEN_BOARDS, GATE_BOARD, LOOK, SHOWS
 from .layout import building_cells
 from .raster import _simplify, snap45
 
@@ -106,6 +106,8 @@ def build(lay, map_id):
             d["front"] = list(lay.fronts[f.name])
         if f.kind == "lawn" and f.name in lay.hedged:
             d["gate"] = [round(v, 2) for v in lay.hedged[f.name]]
+            if f.name in GARDEN_BOARDS:
+                d["t"] = GARDEN_BOARDS[f.name]
             d["hedge"] = _pts(lay.hedges[f.name][0])
         if f.width:
             d["w"] = f.width

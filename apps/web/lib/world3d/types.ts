@@ -12,6 +12,7 @@ export interface SceneFeature {
   house?: boolean;
   look?: string;        // buildings: a front of their own (looks.ts)
   front?: Pt;           // buildings: a way in through the west wall; the upper of the two tiles outside it
+  t?: string;           // lawns: the board over their gate
   gate?: Pt;            // lawns: fenced and hedged, with a gate here
   hedge?: Pt[];         // lawns: the outline of the hedge that blocks the way (the lawn itself may run under a pavement)
 }
