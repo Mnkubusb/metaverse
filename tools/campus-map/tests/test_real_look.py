@@ -291,6 +291,22 @@ def test_the_scene_draws_the_hedge_where_it_blocks(campus):
         assert inner <= 14, inner
 
 
+def test_a_garden_in_two_parts_keeps_all_its_hedge():
+    cells = {(x, y) for x in range(8, 20) for y in range(4, 12)} | {(x, y) for x in range(24, 29) for y in range(4, 9)}
+    assert len(layout.outline(cells)) == 4
+    whole = Feature(kind="lawn", name="Shubhash Garden", points=rect(8, 4, 29, 12), osm_id=9)
+    road_ = road([(-2, 20.5), (42, 20.5)])
+    # a road through it: the smaller part isn't in the drawn outline, so its hedge tiles draw themselves
+    lay = layout.build([whole, road([(22, -2), (22, 20)], 51), road_], 40, 30, random.Random(1), hedged={"Shubhash Garden": (8, 8)})
+    data = scene.build(lay, "t")
+    ring = next(f for f in data["features"] if f.get("hedge"))["hedge"]
+    x0, x1 = min(p[0] for p in ring), max(p[0] for p in ring)
+    hedge = [p for p in data["props"] if p["k"] == "hedge"]
+    outside = [p for p in hedge if not x0 - 1 <= p["x"] <= x1 + 1]
+    assert outside and not any(p.get("row") for p in outside)
+    assert all(p.get("row") for p in hedge if x0 <= p["x"] < x1)
+
+
 def test_the_gate_leaves_are_in_nobodys_way():
     lay = small(gate=(10.5, 40))
     g, blocked = lay.gate, reach.blocked_tiles(lay)

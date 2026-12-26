@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from .autotile import ring_variant
 from . import roads
 from .props import PROP_LAYERS, PROP_SIZES
-from .raster import Grid, _simplify, bbox_of, fill_polygon, stroke_polyline
+from .raster import Grid, _dist_to_segment, _simplify, bbox_of, fill_polygon, stroke_polyline
 
 # w, h in tiles for every sliced sprite (see tools/campus-map/tiles.toml)
 SPRITE_SIZES = {
@@ -82,7 +82,7 @@ class Layout:
     # name -> (x, y): a way in through a west wall; (x, y) and (x, y + 1) are the tiles outside it
     fronts: dict = field(default_factory=dict)
     hedged: dict = field(default_factory=dict)  # garden name -> (x, y) of its gate
-    hedges: dict = field(default_factory=dict)  # garden name -> (outline of the hedged ground, its hedge tiles)
+    hedges: dict = field(default_factory=dict)  # garden name -> (outline of the hedged ground, the hedge tiles along it)
     gate: dict | None = None  # the college gate: middles of its pillars x0, x1, their z, wall tiles left and right
     signs: dict = field(default_factory=dict)
     footprints: dict = field(default_factory=dict)  # building name -> (w, h) of its bbox, for interiors
@@ -330,7 +330,10 @@ def hedge_gardens(lay, grid, features, occupied, hedged):
         gap = min(((a, b) for a in edge for b in edge if a < b and abs(a[0] - b[0]) + abs(a[1] - b[1]) == 1
                    and _through(a, b, edge)), key=lambda ab: far(ab[0]) + far(ab[1]), default=())
         lay.hedged[f.name] = (gx, gy)
-        lay.hedges[f.name] = (outline(lawn), set(edge))
+        ring = outline(lawn)
+        # (ground cut in two has one part outside that ring: its tiles are drawn one by one)
+        sides = list(zip(ring, ring[1:] + ring[:1]))
+        lay.hedges[f.name] = (ring, {(x, y) for x, y in edge if any(_dist_to_segment(x + 0.5, y + 0.5, *a, *b) <= 1.3 for a, b in sides)})
         for x, y in edge:
             occupied.add((x, y))
             if (x, y) not in gap:

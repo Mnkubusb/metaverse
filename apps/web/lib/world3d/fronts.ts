@@ -108,7 +108,7 @@ export function outermost(ring: Pt[], xc: number, wallZ: number, half: number): 
  */
 export function redPorch(xc: number, wallZ: number, backZ: number, ring: Pt[], gap: [number, number], name: string, mats: Materials): THREE.Group {
   const g = new THREE.Group(), red = new MeshBuilder(), blue = new MeshBuilder();
-  const x0 = xc - PORCH_HALF, x1 = xc + PORCH_HALF, z1 = wallZ + PORCH_DEEP;
+  const x0 = xc - PORCH_HALF, x1 = xc + PORCH_HALF, z1 = Math.max(backZ + PORCH_DEEP, wallZ + 1.1);
   red.bevelBox(x0, 1.56, backZ - 0.05, x1, 1.92, z1, 0.02, 2);
   for (const x of [x0 + 0.2, x1 - 0.2]) for (const z of [wallZ + 0.2, z1 - 0.25]) red.bevelBox(x - 0.13, 0, z - 0.13, x + 0.13, 1.57, z + 0.13, 0.015, 2);
   // the wall under it is painted, back into the recess and round its corners

@@ -1096,7 +1096,25 @@ check("porch: before a door set back between two wings it stands clear of them, 
   const teal = (c) => c.b > c.r * 1.8 && c.g > c.r * 1.5;
   for (const x of [6.4, 7.5, 10.5, 11.6]) { const h = rayHits(b.group, [x, 0.9, 7.6], [0, 0, -1])[0]; assert.ok(teal(hexOf(h)), `no painted wall at ${x}`); }
   for (const x of [6, 12]) assert.ok(reddish(hexOf(rayHits(b.group, [x, 0.8, 7], [0, 0, -1])[0])), "a back post is inside the wall");
-  assert.ok(rayHits(b.group, [9, 9, 8.1], [0, -1, 0])[0]?.point.y > 1.4);
+  assert.ok(rayHits(b.group, [9, 9, 6.9], [0, -1, 0])[0]?.point.y > 1.4);
+});
+check("porch: on the real CS/IT Block no post stands in the road, and no pilaster shows through the painted wall", () => {
+  const { mats } = slowMats(), s = scene("gec-bilaspur-campus"), f = s.features.find((x) => x.n === "CS/IT Block"), door = s.doors.find((d) => d.n === f.n), b = m.buildBuilding(f, mats, door);
+  const away = (x, z) => Math.min(...s.features.filter((q) => q.k === "road").flatMap((q) => q.p.slice(1).map((e, i) => { const a = q.p[i], dx = e[0] - a[0], dz = e[1] - a[1], t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / (dx * dx + dz * dz || 1))); return Math.hypot(a[0] + dx * t - x, a[1] + dz * t - z) - q.w / 2; })));
+  let posts = 0; b.group.updateMatrixWorld(true);
+  b.group.traverse((o) => { if (!o.isMesh || !reddish(o.material.color ?? { r: 0 })) return; const p = o.geometry.attributes.position; for (let i = 0; i < p.count; i++) if (p.getY(i) < 0.1 && p.getZ(i) > 119.3 && Math.abs(p.getX(i) - door.x - 1) < 3.6) { posts++; assert.ok(away(p.getX(i), p.getZ(i)) > 0, `${p.getX(i)},${p.getZ(i)}`); } });
+  assert.ok(posts > 0);
+  const wall = m.buildFacade(ccw(box(0, 0, 18, 6)), [], { floors: 2, house: false, seed: 3, opening: { x0: 8, x1: 10, z0: 5.5, z1: 6.5 }, look: "porch", plain: { x0: 5, x1: 13, z0: 5.4, z1: 6.3 } }).walls.pos;
+  for (let i = 0; i < wall.length; i += 3) assert.ok(!(wall[i] > 5.1 && wall[i] < 12.9 && wall[i + 2] > 6.05 && wall[i + 1] < 1.5), `a pilaster at ${wall[i]}`);
+});
+check("passers-by: they know the college gate's walls and open leaves", () => {
+  const road = (p) => blank({ width: 60, height: 60, spawn: [30, 30], features: [{ k: "road", w: 3, p }] }), on = (s) => m.planWalkers(s, 8).flatMap((w) => w.path);
+  const gate = { x0: 28.5, x1: 33.5, z: 40.5, left: 4, right: 4 }, prop = { k: "gate-arch", x: 28, y: 37, w: 1, h: 1, img: "", gate };
+  const taken = (p) => p.some(([x, y]) => { const tx = Math.floor(x + 0.5), ty = Math.floor(y + 0.5); return (ty === 40 && ((tx >= 24 && tx <= 28) || (tx >= 33 && tx <= 37))) || ((tx === 28 || tx === 33) && (ty === 38 || ty === 39)); });
+  for (const p of [[[26.5, 5], [26.5, 55]], [[30.5, 5], [30.5, 55]], [[35.5, 5], [35.5, 55]]]) { // walls and leaves lie on the pavements of these
+    const free = road(p); assert.ok(taken(on(free)), "the case tests nothing");
+    const s = { ...road(p), props: [prop] }; assert.ok(on(s).length && !taken(on(s)));
+  }
 });
 check("grid: the grey tower at its end stands clear of the grid", () => {
   const { mats } = slowMats(), b = m.buildBuilding(site({ look: "grid", floors: 3 }), mats, { n: "X", x: 8, y: 4 });
@@ -1115,6 +1133,8 @@ check("the scene: the college gate and the garden's fence and boards, and pillar
   const g = lawn({ gate: [24, 16], hedge: box(8, 8, 24, 24), t: "G" }), open = lawn({});
   assert.ok(hit(g, [15.03, 0.4, 5], [0, 0, 1], 5).length); assert.equal(hit(open, [15.03, 0.4, 5], [0, 0, 1], 5).length, 0);
   assert.equal(hit(lawn({ gate: [24, 16], hedge: box(8, 8, 24, 24) }), [27, 1.6, 16.3], [-1, 0, 0], 5).length, 0, "no name, no board");
+  const tile = (over) => build({ props: [{ k: "hedge", x: 20, y: 20, w: 1, h: 1, img: "", ...over }] });
+  assert.ok(hit(tile({}), [20.5, 3, 20.5], [0, -1, 0], 2.9).length && !hit(tile({ row: true }), [20.5, 3, 20.5], [0, -1, 0], 2.9).length, "a hedge drawn along its lawn isn't drawn again");
   assert.equal(hit(g, [27, 0.4, 16], [-1, 0, 0], 5).length, 0, "the garden gate is open");
   assert.ok(hit(g, [27, 1.6, 16.3], [-1, 0, 0], 5).length, "the board faces out");
   assert.equal(hit(g, [23.9, 1.6, 12], [0, 0, 1], 2.5).length, 0, "the board is along the fence");
