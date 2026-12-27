@@ -68,7 +68,7 @@ await step("seeded campus map, Bilaspur place maps and avatars exist", async () 
     assert.ok(avatars.body.avatars.length >= 8);
 });
 await step("create a space from the campus map", async () => {
-    const res = await call("POST", "/space", { name: "Smoke", dimensions: "76x54", mapId: "gec-bilaspur-campus" }, a.token);
+    const res = await call("POST", "/space", { name: "Smoke", dimensions: "362x383", mapId: "gec-bilaspur-campus" }, a.token);
     assert.equal(res.status, 200);
     spaceId = res.body.spaceId;
     const space = await call("GET", `/space/${spaceId}`, null, a.token);

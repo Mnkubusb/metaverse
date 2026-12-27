@@ -22,16 +22,17 @@ export const UpdateMetaDataSchema = z.object({
 
 export const CreateSpaceSchema = z.object({
     name: z.string().min(1).max(100),
-    dimensions: z.string().regex(/^[0-9]{1,3}x[0-9]{1,3}$/).refine(
-        (d) => {
-            const [w, h] = d.split("x").map(Number);
-            return w >= 1 && w <= 200 && h >= 1 && h <= 200;
-        },
-        { message: "Dimensions must be between 1x1 and 200x200" }
-    ),
+    dimensions: z.string().regex(/^[0-9]{1,3}x[0-9]{1,3}$/),
     mapId: z.string().optional(),
     visibility: z.enum(["Private", "Unlisted", "Public"]).optional(),
-})
+}).refine(
+    ({ dimensions, mapId }) => {
+        if (mapId) return true; // the space takes the map's own size, whatever was sent
+        const [w, h] = dimensions.split("x").map(Number);
+        return w >= 1 && w <= 200 && h >= 1 && h <= 200;
+    },
+    { message: "Dimensions must be between 1x1 and 200x200", path: ["dimensions"] }
+)
 
 export const UpdateSpaceSchema = z.object({
     name: z.string().trim().min(1).max(100).optional(),
