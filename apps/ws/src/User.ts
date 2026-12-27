@@ -6,12 +6,11 @@ import jwt, { JwtPayload } from "jsonwebtoken"
 import { JWT_SECRET } from "./config";
 import { MAIN_AREA, type SpaceGrid } from "./SpaceGrid";
 import { EMOTES, RateLimiter, chatRateLimiter, cleanChatText, emoteRateLimiter, recentChat, saveChatMessage } from "./chat";
+import { moveRateLimiter } from "./rateLimit";
 import { applyWatch, currentPosition, type WatchAction } from "./watch";
 
 const HEARTBEAT_INTERVAL = 30_000; // 30 seconds
 const HEARTBEAT_TIMEOUT = 10_000;  // 10 seconds to pong
-// One tile per step; the client animates each step over ~140ms, so this only stops floods.
-const MIN_MOVE_INTERVAL = 60;
 
 // Fail a join step that hangs (an unreachable database or Redis) instead of waiting forever.
 function withTimeout<T>(step: string, work: Promise<T>, ms = 12_000): Promise<T> {
@@ -44,7 +43,7 @@ export class User {
     public y: number;
     private spaceId?: string;
     private grid?: SpaceGrid;
-    private lastMoveAt = 0;
+    private moveLimiter = moveRateLimiter();
     private chatLimiter = chatRateLimiter();
     private emoteLimiter = emoteRateLimiter();
     private avatarLimiter = new RateLimiter(3, 2000);
@@ -315,11 +314,9 @@ export class User {
                     if (!this.spaceId || !this.grid) return;
                     const x = Number(parsedData.payload?.x);
                     const y = Number(parsedData.payload?.y);
-                    const now = Date.now();
                     const step = Math.abs(this.x - x) + Math.abs(this.y - y);
                     const here = this.grid.area(this.area);
-                    if (here && step === 1 && now - this.lastMoveAt >= MIN_MOVE_INTERVAL && here.isWalkable(x, y)) {
-                        this.lastMoveAt = now;
+                    if (here && step === 1 && here.isWalkable(x, y) && this.moveLimiter.take()) {
                         this.x = x;
                         this.y = y;
                         this.seat = null; // walking away stands you up (clients clear it on "move")

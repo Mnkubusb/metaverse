@@ -406,6 +406,8 @@ spaceRouter.get("/:spaceId",userMiddleware, async (req, res) => {
         // only the owner can hand out invite links to a private space
         inviteCode: isOwner ? space.inviteCode : null,
         dimensions: `${space.width}x${space.height}`,
+        // which seeded map this space was made from (the web app has a 3D scene for those)
+        mapId: space.mapId ?? null,
         spawn: space.spawnX !== null && space.spawnY !== null ? { x: space.spawnX, y: space.spawnY } : null,
         // building interiors; the outdoor map is the "main" area with the dimensions above
         areas: space.areas ?? [],

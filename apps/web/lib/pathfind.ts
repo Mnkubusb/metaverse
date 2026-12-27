@@ -13,7 +13,7 @@ export function findPath(
   goal: (x: number, y: number) => boolean,
   walkable: (x: number, y: number) => boolean,
   avoid: Set<string> = new Set(),
-  limit = 6000,
+  limit = 60000, // a whole campus (~29k walkable tiles) with room to spare; BFS over it takes milliseconds
 ): Direction[] | null {
   if (goal(from.x, from.y)) return [];
   const key = (x: number, y: number) => `${x},${y}`;

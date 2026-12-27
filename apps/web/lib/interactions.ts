@@ -3,7 +3,23 @@ import type { spaceElement } from '@/components/space/SpaceElement';
 // Elements you can use by walking up and pressing E.
 // Board ids must match BOARD_ELEMENT_IDS in apps/http/src/routes/v1/notices.ts.
 const BOARD_ELEMENTS = new Set(['campus-notice-board', 'campus-sign-welcome', 'campus-sign-hostels']);
-const SEAT_ELEMENTS = new Set(['campus-bench', 'campus-chair', 'campus-chair-red', 'campus-seat-row', 'campus-bench-long', 'campus-sofa']);
+const SEAT_ELEMENTS = new Set(['campus-bench', 'campus-chair', 'campus-chair-red', 'campus-seat-row', 'campus-bench-long', 'campus-sofa', 'campus-steel-bench']);
+
+/** Is there something you can use on this tile (anywhere in its picture)? */
+export function usableAt(elements: spaceElement[], x: number, y: number): boolean {
+  return elements.some((e) => (BOARD_ELEMENTS.has(e.element.id) || SEAT_ELEMENTS.has(e.element.id)) &&
+    x >= e.x && x < e.x + e.element.width && y >= e.y && y < e.y + e.element.height);
+}
+
+/**
+ * Which way someone on this seat faces in 3D (0 = south). Room seats look at the board in the north;
+ * park benches, and the corridor's with their backs to the wall, look south.
+ */
+export function seatFacing(elements: spaceElement[], seat: { x: number; y: number } | null, indoors: boolean): number {
+  if (!indoors) return 0;
+  const onIt = seat && elements.some((e) => e.element.id === 'campus-steel-bench' && seat.y === e.y + e.element.height - 1 && seat.x >= e.x && seat.x < e.x + e.element.width);
+  return onIt ? 0 : Math.PI;
+}
 
 export type Interaction =
   | { kind: 'board'; boardId: string; label: string }

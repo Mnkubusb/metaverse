@@ -6,6 +6,7 @@ const path = require("path");
 const fs = require("fs");
 const crypto = require("crypto");
 const client = require("../client.js");
+const { repinNotes, BOARD_ELEMENT_IDS } = require("./repin.js");
 const MAPS_DIR = path.join(__dirname, "../prisma/maps");
 const CAMPUS_ID = "gec-bilaspur-campus";
 // Any change to a generated map file is a new version; spaces built from an older
@@ -54,22 +55,49 @@ async function seedGeneratedMaps() {
     }
 }
 
+// Rebuilds a space from map `m`. Notes pinned on its boards survive: they cascade with the old
+// board rows, so they are read first and pinned again on the matching board of the new map
+// (repin.js: the same board, else the nearest of the same kind, falling back floor by floor, never
+// past a board's note limit). The space's boards and notes are locked first: a note posted during
+// the rebuild waits and then fails cleanly (its board is gone) instead of being deleted unseen.
+// A note deleted during it waits too, then finds the old row gone and the note re-inserted as a
+// new one; notes.js deleteNote (used by the API) looks again and deletes that.
 async function rebuild(spaceId, m) {
-    await client.$transaction([
-        client.spaceElements.deleteMany({ where: { spaceId } }),
-        client.spaceElements.createMany({ data: placementRows(m, "spaceId", spaceId) }),
-        client.space.update({
+    return client.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM "spaceElements" WHERE "spaceId" = ${spaceId}
+                           AND "elementId" = ANY(${BOARD_ELEMENT_IDS}) FOR UPDATE`;
+        await tx.$queryRaw`SELECT id FROM "NoticePost" WHERE "spaceId" = ${spaceId} FOR UPDATE`;
+        const notes = await tx.noticePost.findMany({
+            where: { spaceId },
+            include: { board: { select: { elementId: true, x: true, y: true, area: true } } },
+        });
+        await tx.spaceElements.deleteMany({ where: { spaceId } });
+        await tx.spaceElements.createMany({ data: placementRows(m, "spaceId", spaceId) });
+        await tx.space.update({
             where: { id: spaceId },
             data: { width: m.map.width, height: m.map.height, thumbnail: m.map.thumbnail,
                     spawnX: m.map.spawnX, spawnY: m.map.spawnY, areas: m.map.areas ?? [],
                     mapVersion: m.version, mapId: m.map.id },
-        }),
-    ]);
+        });
+        if (!notes.length) return 0;
+        const boards = await tx.spaceElements.findMany({
+            where: { spaceId, elementId: { in: BOARD_ELEMENT_IDS } },
+            select: { id: true, elementId: true, x: true, y: true, area: true },
+        });
+        const target = repinNotes(notes, boards);
+        await tx.noticePost.createMany({
+            data: notes.filter((n) => target.has(n.id)).map(({ board, ...n }) => ({ ...n, boardId: target.get(n.id) })),
+        });
+        if (target.size < notes.length) {
+            console.log(`  ${spaceId}: ${notes.length - target.size} oldest note(s) dropped: the new map's boards are full or missing`);
+        }
+        return target.size;
+    }, { timeout: 120_000 });
 }
 
 // Spaces created from an earlier version of a map keep that version's placements. They are
-// rebuilt from the current map: elements replaced, size and spawn updated. Notes pinned on
-// their old boards are lost (they cascade with the board rows).
+// rebuilt from the current map: elements replaced, size and spawn updated, notes carried over
+// to the same boards (rebuild).
 async function migrateSpaces() {
     const current = new Set(maps.flatMap((m) => m.elements.map((e) => e.id)));
     let rebuilt = 0;
@@ -382,9 +410,13 @@ async function main() {
     console.log("Done!");
 }
 
-main()
-    .catch((err) => {
-        console.error(err);
-        process.exitCode = 1;
-    })
-    .finally(() => client.$disconnect());
+if (require.main === module) {
+    main()
+        .catch((err) => {
+            console.error(err);
+            process.exitCode = 1;
+        })
+        .finally(() => client.$disconnect());
+}
+
+module.exports = { rebuild, maps, client };

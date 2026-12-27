@@ -6,21 +6,25 @@ import { MAIN_AREA, useWebSocket } from '../../contexts/WebSocketsContexts';
 import { useAuth } from '../../contexts/authContext';
 import { spaceElement } from './SpaceElement';
 import { buildWalkability } from '@/lib/collision';
+import { ChunkCache, chunkRange, frameChunks } from '@/lib/chunks';
+import { pictureLoader, waitsForPictures, waitsForScene } from '@/lib/pictures';
 import ChatPanel from './ChatPanel';
 import AvatarPicker, { AvatarSprite } from '../avatar/AvatarPicker';
 import { EMOTES, emojiFor } from '@/lib/emotes';
-import { findPlaces, nearestPlace } from '@/lib/places';
-import { findInteraction, Interaction, nearestScreen, ScreenSpot, screenDistance, screensIn } from '@/lib/interactions';
+import { findPlaces, nearestPlace, placedIn, roomHint } from '@/lib/places';
+import { findInteraction, Interaction, nearestScreen, ScreenSpot, screenDistance, screensIn, seatFacing, usableAt } from '@/lib/interactions';
 import WatchParty, { Rect } from './WatchParty';
 import type { Person } from './ChatPanel';
 import NoticeBoard from './NoticeBoard';
-import { ArrowLeft, Check, Clapperboard, DoorOpen, Expand, Globe, Link2, Lock, MapPin, Map as MapIcon, MessageCircle, Minimize, Settings } from 'lucide-react';
+import { ArrowLeft, Check, Clapperboard, DoorOpen, Expand, Globe, Link2, Box, Lock, MapPin, Map as MapIcon, MousePointer2, MessageCircle, Minimize, Settings } from 'lucide-react';
 import Link from 'next/link';
 import { useProximityMedia } from '@/lib/useProximityMedia';
-import MediaDock, { MediaControls } from './MediaDock';
+import MediaDock, { MediaControls, type ScreenMount } from './MediaDock';
 import Joystick, { useCoarsePointer } from './TouchControls';
 import { findPath } from '@/lib/pathfind';
+import { FOLLOW_STEP_MS, followStep, moveBody } from '@/lib/follow';
 import { cn } from '@/lib/utils';
+import { isCutout, loadSceneFor, webglAvailable, World3D, type ActorView, type SceneData } from '@/lib/world3d';
 
 // A building interior; the outdoor map is the "main" area with the space's own dimensions.
 interface AreaDef {
@@ -39,6 +43,7 @@ interface Space {
   visibility: Visibility;
   role: 'Owner' | 'Member' | null;
   inviteCode: string | null;
+  mapId?: string | null;
 }
 
 type Direction = "down" | "right" | "left" | "up";
@@ -50,19 +55,33 @@ interface Actor {
   rx: number;
   ry: number;
   dir: Direction;
-  movingUntil: number;
+  // rendered velocity (tiles/s), its magnitude, and the facing angle: 0 = south (towards the camera), PI/2 = east
+  vx: number;
+  vy: number;
+  speed: number;
+  heading: number;
   name: string;
   avatar: string;
   self?: boolean;
   // bench tile the player sits on; drawn there instead of at x/y
   seat?: { x: number; y: number } | null;
+  // Other players arrive as tile steps at uneven moments. They are drawn from an estimate instead:
+  // a predicted position (px, py) carried along at their measured velocity (evx, evy) and pulled
+  // gently towards their latest tile; `steps` is the recent history the velocity is measured from.
+  px?: number;
+  py?: number;
+  evx?: number;
+  evy?: number;
+  steps?: [number, number, number][]; // time (ms), tile x, tile y
 }
 
 // Where to draw an actor: on its seat when sitting (raised to the bench's seat), else its walking position.
 const drawPos = (a: Actor) => (a.seat ? { x: a.seat.x, y: a.seat.y - 0.3 } : { x: a.rx, y: a.ry });
 
 const TILE = 32;
-const STEP_MS = 140;            // time to walk one tile
+const WALK_SPEED = 2.8;         // tiles per second
+const RUN_SPEED = 4.8;          // holding Shift, or following a long tapped route
+const HEADING: Record<Direction, number> = { down: 0, right: Math.PI / 2, up: Math.PI, left: -Math.PI / 2 };
 const BUBBLE_MS = 6000;         // how long a chat message floats above its author
 const EMOTE_MS = 2800;          // how long an emote floats above an avatar
 const MINIMAP_W = 200;          // minimap width in CSS pixels
@@ -105,17 +124,7 @@ const KEY_DIRS: Record<string, Direction> = {
 const DIR_DELTA: Record<Direction, [number, number]> = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
 
 const imageCache = new Map<string, HTMLImageElement>();
-function loadImage(src: string): Promise<HTMLImageElement> {
-  const cached = imageCache.get(src);
-  if (cached?.complete) return Promise.resolve(cached);
-  return new Promise((resolve) => {
-    const img = cached ?? new Image();
-    imageCache.set(src, img);
-    img.onload = () => resolve(img);
-    img.onerror = () => resolve(img); // draw nothing for broken images instead of blocking the space
-    if (!cached) img.src = src;
-  });
-}
+const loadImage = pictureLoader(imageCache);
 const ready = (img: HTMLImageElement | undefined): img is HTMLImageElement =>
   !!img && img.complete && img.naturalWidth > 0;
 
@@ -129,6 +138,133 @@ function tintHash(ix: number, iy: number) {
   return ((n ^ (n >>> 16)) & 0xffff) / 0xffff;
 }
 function drawGroundTint(ctx: CanvasRenderingContext2D, width: number, height: number) {
+  const small = groundTintLattice(width, height);
+  ctx.save();
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(small, 0, 0, small.width * TINT_CELL * TILE, small.height * TINT_CELL * TILE);
+  ctx.restore();
+}
+
+// Floor and wall layers never change while you're in a space, so they're drawn once onto
+// offscreen canvases and blitted every frame. A whole campus at TILE pixels a tile is over a
+// hundred megapixels, more than a browser will give one canvas, so the full-size picture is
+// cut into CHUNK-tile squares drawn when they first come into view (lib/chunks.ts keeps the
+// most recently seen ones). The minimap gets its own small picture of the whole area.
+const CHUNK = 32;            // tiles per side of a background chunk (1024 px, 4 MB)
+const NEW_CHUNKS_PER_FRAME = 2; // drawing more in one frame stutters; the rest show plain ground for a frame or two
+const GROUND_FILL = { grass: "#84c669", dark: "#18161c" }; // stand-in for a chunk not drawn yet
+
+type Background = {
+  /** the area this picture is of, and its size in tiles */
+  area: string; width: number; height: number;
+  /** small picture of the whole area for the minimap */
+  mini: HTMLCanvasElement;
+  /** draw world pixels [sx, sx+sw) x [sy, sy+sh) onto ctx, which is in world pixels */
+  draw: (ctx: CanvasRenderingContext2D, sx: number, sy: number, sw: number, sh: number) => void;
+  /** draw the chunks around tile (x, y) now (behind the loading screen) */
+  warm: (x: number, y: number) => void;
+  /** free every canvas; the background can't be drawn afterwards */
+  dispose: () => void;
+};
+
+const releaseCanvas = (c: HTMLCanvasElement) => { c.width = 0; c.height = 0; }; // Safari frees canvas memory lazily otherwise
+
+/** Everything an area's background needs must be loaded (loadImage) before calling. */
+function chunkedBackground(area: string, width: number, height: number, elements: spaceElement[], ground: 'grass' | 'dark', mini: HTMLCanvasElement): Background {
+  const cols = Math.ceil(width / CHUNK), rows = Math.ceil(height / CHUNK);
+  const span = CHUNK * TILE;
+  // floor elements first, then walls, each in placement order; indexed by every chunk they touch
+  const layered = ["floor", "wall"].flatMap((layer) => elements.filter((el) => (el.element.layer ?? "floor") === layer));
+  const byChunk: spaceElement[][] = Array.from({ length: cols * rows }, () => []);
+  for (const e of layered) {
+    const { c0, c1, r0, r1 } = chunkRange(e.x * TILE, e.y * TILE, e.element.width * TILE, e.element.height * TILE, span, cols, rows);
+    for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) byChunk[r * cols + c]!.push(e);
+  }
+  let tint: HTMLCanvasElement | null = null; // the ground tint lattice, stretched over the whole area
+  // phones get fewer: their browsers cap total canvas memory at a few hundred megabytes
+  const coarse = typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches;
+  const cache = new ChunkCache<HTMLCanvasElement>(coarse ? 12 : 30, releaseCanvas);
+
+  function render(c: number, r: number): HTMLCanvasElement | undefined {
+    const canvas = document.createElement("canvas");
+    const x0 = c * CHUNK, y0 = r * CHUNK;
+    const w = Math.min(CHUNK, width - x0), h = Math.min(CHUNK, height - y0);
+    canvas.width = w * TILE;
+    canvas.height = h * TILE;
+    const ctx = canvas.getContext("2d");
+    // null once the browser's canvas memory runs out (Safari): show plain ground, try again later
+    if (!ctx) { releaseCanvas(canvas); return undefined; }
+    ctx.imageSmoothingEnabled = false;
+    ctx.translate(-x0 * TILE, -y0 * TILE);
+    if (ground === 'grass') {
+      const tiles = GROUND_TILES.map((u) => imageCache.get(u));
+      for (let y = y0; y < y0 + h; y++) {
+        for (let x = x0; x < x0 + w; x++) {
+          const tile = tiles[groundTile(x, y)];
+          if (ready(tile)) ctx.drawImage(tile, x * TILE, y * TILE, TILE, TILE);
+        }
+      }
+      tint ??= groundTintLattice(width, height);
+      ctx.save();
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(tint, 0, 0, tint.width * TINT_CELL * TILE, tint.height * TINT_CELL * TILE);
+      ctx.restore();
+    } else {
+      ctx.fillStyle = GROUND_FILL.dark;
+      ctx.fillRect(x0 * TILE, y0 * TILE, w * TILE, h * TILE);
+    }
+    for (const e of byChunk[r * cols + c]!) {
+      const img = imageCache.get(e.element.imageUrl);
+      if (ready(img)) ctx.drawImage(img, e.x * TILE, e.y * TILE, e.element.width * TILE, e.element.height * TILE);
+    }
+    return canvas;
+  }
+
+  let disposed = false;
+  return {
+    area, width, height, mini,
+    draw(ctx, sx, sy, sw, sh) {
+      if (disposed) return;
+      const { c0, c1, r0, r1 } = chunkRange(sx, sy, sw, sh, span, cols, rows);
+      const inView: number[] = [], ring: number[] = [];
+      for (let r = r0 - 1; r <= r1 + 1; r++) {
+        for (let c = c0 - 1; c <= c1 + 1; c++) {
+          if (c < 0 || r < 0 || c >= cols || r >= rows) continue;
+          (c >= c0 && c <= c1 && r >= r0 && r <= r1 ? inView : ring).push(r * cols + c);
+        }
+      }
+      const drawn = frameChunks(cache, inView, ring, NEW_CHUNKS_PER_FRAME, (key) => render(key % cols, Math.floor(key / cols)));
+      for (const [key, canvas] of drawn) {
+        const c = key % cols, r = Math.floor(key / cols);
+        if (canvas) {
+          ctx.drawImage(canvas, c * span, r * span);
+        } else {
+          ctx.fillStyle = GROUND_FILL[ground];
+          ctx.fillRect(c * span, r * span, Math.min(span, (width - c * CHUNK) * TILE), Math.min(span, (height - r * CHUNK) * TILE));
+        }
+      }
+    },
+    warm(x, y) {
+      if (disposed) return;
+      const { c0, c1, r0, r1 } = chunkRange((x - CHUNK) * TILE, (y - CHUNK) * TILE, 2 * span, 2 * span, span, cols, rows);
+      for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
+        const key = r * cols + c;
+        const canvas = cache.has(key) ? undefined : render(c, r);
+        if (canvas) cache.set(key, canvas);
+      }
+    },
+    dispose() {
+      disposed = true;
+      cache.clear();
+      releaseCanvas(mini);
+    },
+  };
+}
+
+/** The tint lattice as a tiny canvas, one pixel per lattice point (see drawGroundTint). */
+function groundTintLattice(width: number, height: number) {
   const cols = Math.floor(width / TINT_CELL) + 2, rows = Math.floor(height / TINT_CELL) + 2;
   const small = document.createElement("canvas");
   small.width = cols;
@@ -143,24 +279,21 @@ function drawGroundTint(ctx: CanvasRenderingContext2D, width: number, height: nu
     }
   }
   s.putImageData(data, 0, 0);
-  ctx.save();
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = "high";
-  ctx.drawImage(small, 0, 0, cols * TINT_CELL * TILE, rows * TINT_CELL * TILE);
-  ctx.restore();
+  return small;
 }
 
-// Floor and wall layers never change while you're in a space, so they're drawn once
-// onto an offscreen canvas and blitted every frame.
-async function renderBackground(width: number, height: number, elements: spaceElement[], ground: 'grass' | 'dark') {
+/** The ground and the floor/wall layers as one picture, `px` pixels a tile: used for the minimap.
+ *  Everything it draws must be loaded (loadImage) first. */
+function renderBackground(width: number, height: number, elements: spaceElement[], ground: 'grass' | 'dark', px = TILE) {
   const canvas = document.createElement("canvas");
-  canvas.width = width * TILE;
-  canvas.height = height * TILE;
+  canvas.width = width * px;
+  canvas.height = height * px;
   const ctx = canvas.getContext("2d")!;
   ctx.imageSmoothingEnabled = false;
+  ctx.scale(px / TILE, px / TILE);
 
-  if (ground === 'grass') {
-    const tiles = await Promise.all(GROUND_TILES.map(loadImage));
+  if (ground === 'grass' && px >= TILE / 4) {
+    const tiles = GROUND_TILES.map((u) => imageCache.get(u));
     for (let y = 0; y < height; y++) {
       for (let x = 0; x < width; x++) {
         const tile = tiles[groundTile(x, y)];
@@ -169,12 +302,14 @@ async function renderBackground(width: number, height: number, elements: spaceEl
     }
     drawGroundTint(ctx, width, height);
   } else {
-    ctx.fillStyle = "#18161c";
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    // a few pixels a tile (the minimap of a big map): the grass tiles' detail wouldn't show
+    ctx.fillStyle = GROUND_FILL[ground];
+    ctx.fillRect(0, 0, width * TILE, height * TILE); // (in tile pixels: the context is scaled)
+    if (ground === 'grass') drawGroundTint(ctx, width, height);
   }
   for (const layer of ["floor", "wall"]) {
     for (const e of elements.filter((el) => (el.element.layer ?? "floor") === layer)) {
-      const img = await loadImage(e.element.imageUrl);
+      const img = imageCache.get(e.element.imageUrl);
       if (ready(img)) ctx.drawImage(img, e.x * TILE, e.y * TILE, e.element.width * TILE, e.element.height * TILE);
     }
   }
@@ -210,6 +345,8 @@ const SpaceGrid = ({ id }: { id: string }) => {
   selfSeatRef.current = selfSeat;
   const sitRef = useRef(sit);
   sitRef.current = sit;
+  // the seat a "stand up" was last sent for, so holding a direction sends it once
+  const standSentRef = useRef<typeof selfSeat>(null);
   const elementsRef = useRef<spaceElement[]>([]);
   const [place, setPlace] = useState<string | null>(null);
   const touch = useCoarsePointer();
@@ -249,15 +386,23 @@ const SpaceGrid = ({ id }: { id: string }) => {
   const [meta, setMeta] = useState<Pick<Space, 'name' | 'visibility' | 'role' | 'inviteCode'> | null>(null);
   const [error, setError] = useState("");
   const [loadingArt, setLoadingArt] = useState(true);
+  const [propsReady, setPropsReady] = useState(false);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const backgroundRef = useRef<HTMLCanvasElement | null>(null);
+  const backgroundRef = useRef<Background | null>(null);
+  useEffect(() => () => { backgroundRef.current?.dispose(); backgroundRef.current = null; }, []);
   const selfRef = useRef<Actor | null>(null);
   const othersRef = useRef<Map<string, Actor>>(new Map());
   const heldRef = useRef<Direction[]>([]);
   // taps queued so a key pressed and released within one frame still moves a tile
   const tapsRef = useRef<Direction[]>([]);
   const lastStepRef = useRef(0);
+  const lastDirRef = useRef<Direction>('down');
+  const paceRef = useRef(WALK_SPEED);
+  const shiftRef = useRef(false);
+  // true while the local player's drawn position leads its tile (moving by keys or joystick), not the other way round
+  const glideRef = useRef(false);
+  const miniBgRef = useRef<{ src: HTMLCanvasElement; canvas: HTMLCanvasElement } | null>(null);
   const bubblesRef = useRef<Map<string, { text: string; until: number }>>(new Map());
   // history loaded on join shouldn't pop up as bubbles
   const chatSeenRef = useRef(chat.length);
@@ -274,6 +419,9 @@ const SpaceGrid = ({ id }: { id: string }) => {
     return { id: MAIN_AREA, name: space.name, width: w!, height: h!, ground: 'grass' };
   }, [space, areaId]);
   const indoors = !!area && area.id !== MAIN_AREA;
+  // the area on screen (an unknown area id shows the outdoors): its background is the one to draw
+  const shownAreaRef = useRef<string | null>(null);
+  shownAreaRef.current = area?.id ?? null;
 
   const dims = useMemo(() => (area ? { w: area.width, h: area.height } : null), [area]);
 
@@ -302,6 +450,8 @@ const SpaceGrid = ({ id }: { id: string }) => {
     }
     return set;
   }, [areaElements]);
+  const doorTilesRef = useRef(doorTiles);
+  doorTilesRef.current = doorTiles;
 
   // --- proximity voice / video ---------------------------------------------
   const areaRef = useRef(areaId);
@@ -320,6 +470,144 @@ const SpaceGrid = ({ id }: { id: string }) => {
     top: areaElements.filter((e) => e.element.layer === "topObjects"),
   }), [areaElements]);
 
+  // --- 3D view ---------------------------------------------------------------
+  // Outdoors, maps that come with a vector scene are drawn in 3D; rooms and custom maps stay 2D.
+  const glRef = useRef<HTMLCanvasElement | null>(null);
+  const worldRef = useRef<World3D | null>(null);
+  const shownTargetRef = useRef(0);
+  const view3dRef = useRef(false);
+  const shareVideoRef = useRef<{ id: string; video: HTMLVideoElement } | null>(null);
+  const [scene3d, setScene3d] = useState<SceneData | null>(null);
+  // whether the lookup for a 3D scene has finished (until then it isn't known which background to build)
+  const [sceneChecked, setSceneChecked] = useState(false);
+  const [prefer3d, setPrefer3d] = useState(true);
+  const [glOk, setGlOk] = useState(true);
+  useEffect(() => {
+    try { if (localStorage.getItem('space-view') === '2d') setPrefer3d(false); } catch { /* private mode */ }
+    setGlOk(webglAvailable());
+  }, []);
+  const toggleView = useCallback(() => {
+    setPrefer3d((v) => {
+      try { localStorage.setItem('space-view', v ? '2d' : '3d'); } catch { /* private mode */ }
+      return !v;
+    });
+  }, []);
+  const toggleViewRef = useRef(toggleView);
+  toggleViewRef.current = toggleView;
+
+  // Mouse look, as in a third-person game: the pointer is captured and moving the mouse turns the
+  // camera. Hold the right button for as long as you want to look, or press L to stay in it (Esc leaves).
+  const [mouseLook, setMouseLook] = useState(false);
+  const holdLookRef = useRef(false);
+  const rightHeldRef = useRef(false);
+  const lockPointer = useCallback(() => {
+    const c = canvasRef.current;
+    if (!c || !worldRef.current || !c.requestPointerLock) return;
+    const lock = c.requestPointerLock.bind(c) as (o?: { unadjustedMovement: boolean }) => Promise<void> | void;
+    // a browser may refuse (no user gesture, an embedded frame): then the pointer simply stays free
+    const ask = (o?: { unadjustedMovement: boolean }) => {
+      try {
+        const asked = lock(o);
+        return asked && 'then' in asked ? asked.then(() => true, () => false) : Promise.resolve(true);
+      } catch {
+        return Promise.resolve(false);
+      }
+    };
+    // raw mouse movement (no pointer acceleration) where the browser offers it, plain capture otherwise
+    // (not if this was a right-button hold that has already been let go)
+    void ask({ unadjustedMovement: true }).then((ok) => {
+      if (!ok && !document.pointerLockElement && !(holdLookRef.current && !rightHeldRef.current)) void ask();
+    });
+  }, []);
+  const toggleLook = useCallback(() => {
+    if (document.pointerLockElement) document.exitPointerLock();
+    else { holdLookRef.current = false; lockPointer(); }
+  }, [lockPointer]);
+  const toggleLookRef = useRef(toggleLook);
+  toggleLookRef.current = toggleLook;
+  useEffect(() => {
+    const locked = () => !!canvasRef.current && document.pointerLockElement === canvasRef.current;
+    const onChange = () => {
+      setMouseLook(locked());
+      if (!locked()) holdLookRef.current = false;
+      // the right button was let go before the browser granted the capture
+      else if (holdLookRef.current && !rightHeldRef.current) document.exitPointerLock();
+    };
+    const onMove = (e: MouseEvent) => {
+      if (!locked()) return;
+      // right button released while another was held (that comes as a move, not a button-up)
+      if (holdLookRef.current && !(e.buttons & 2)) { rightHeldRef.current = false; document.exitPointerLock(); return; }
+      worldRef.current?.orbit(e.movementX, e.movementY, 0.45);
+    };
+    document.addEventListener('pointerlockchange', onChange);
+    document.addEventListener('mousemove', onMove);
+    return () => {
+      document.removeEventListener('pointerlockchange', onChange);
+      document.removeEventListener('mousemove', onMove);
+      if (locked()) document.exitPointerLock();
+    };
+  }, []);
+  // leaving the 3D view lets the pointer go
+  useEffect(() => { if (!view3dRef.current && document.pointerLockElement) document.exitPointerLock(); });
+  // so does opening something to read or type in
+  useEffect(() => { if ((chatOpen || openBoard) && document.pointerLockElement) document.exitPointerLock(); }, [chatOpen, openBoard]);
+  useEffect(() => {
+    if (!space) return;
+    let cancelled = false;
+    const [w, h] = space.dimensions.split('x').map(Number);
+    const generated = space.elements.some((e) => e.element.id.startsWith('campus-'));
+    const outdoors = space.elements.filter((e) => (e.area ?? MAIN_AREA) === MAIN_AREA).length;
+    loadSceneFor(space.mapId, w!, h!, generated, outdoors).then((s) => {
+      if (!cancelled) { setScene3d(s); setSceneChecked(true); }
+    });
+    return () => { cancelled = true; };
+  }, [space]);
+  // rooms of those maps are rebuilt in 3D from their placements
+  const view3d = !!scene3d && glOk && prefer3d;
+  view3dRef.current = view3d;
+  const sceneWait = waitsForScene({ sceneChecked, glOk, prefer3d });
+  // the 3D view outdoors starts without the 2D map's tiles (the minimap follows), but not without the pictures it draws itself
+  const waiting = waitsForPictures({ view3d, indoors, artReady: !loadingArt, propsReady });
+  const canToggle3dRef = useRef(false);
+  canToggle3dRef.current = !!scene3d && glOk; // (the V key does nothing where the toggle button isn't shown)
+  useEffect(() => {
+    if (!view3d || !glRef.current) return;
+    let world: World3D;
+    try {
+      world = new World3D(glRef.current, (reason) => {
+        console.warn(`3D view stopped (${reason}), using the 2D map`);
+        setGlOk(false);
+      });
+    } catch (err) {
+      console.warn('3D view unavailable, using the 2D map', err);
+      setGlOk(false);
+      return;
+    }
+    worldRef.current = world;
+    return () => { worldRef.current = null; world.dispose(); };
+  }, [view3d]);
+
+  // back to the 2D view: draw the chunks around the player now, not over the next few frames
+  useEffect(() => {
+    const me = selfRef.current;
+    if (!view3d && me) backgroundRef.current?.warm(me.x, me.y);
+  }, [view3d]);
+  useEffect(() => {
+    const world = worldRef.current;
+    if (!view3d || !world || !scene3d || !area) return;
+    shownTargetRef.current = 0;
+    try {
+      if (!indoors) { world.load(scene3d); return; }
+      world.loadInterior(area.width, area.height, placedIn(areaElements, space?.areas));
+      // a share that started before this room (or this renderer) was ready
+      const share = shareVideoRef.current;
+      if (share) world.showOnScreen(share.id, share.video);
+    } catch (err) {
+      console.warn('3D scene failed to build, using the 2D map', err);
+      setGlOk(false);
+    }
+  }, [view3d, scene3d, indoors, area, areaElements, space?.areas]);
+
   // --- data loading ---------------------------------------------------------
   useEffect(() => {
     spaceAPI.getSpace(id)
@@ -333,21 +621,37 @@ const SpaceGrid = ({ id }: { id: string }) => {
       });
   }, [id]);
 
+  // the pictures the 3D view outdoors is drawn from
+  useEffect(() => {
+    if (!scene3d) return;
+    let cancelled = false;
+    setPropsReady(false);
+    Promise.all([...new Set(scene3d.props.filter(isCutout).map((p) => p.img))].map(loadImage)).then(() => { if (!cancelled) setPropsReady(true); });
+    return () => { cancelled = true; };
+  }, [scene3d]);
+
   // Redrawn whenever the player changes area (walks into or out of a building).
   useEffect(() => {
-    if (!area || !dims) return;
+    if (!area || !dims || sceneWait) return;
     let cancelled = false;
     setLoadingArt(true);
-    const urls = new Set(areaElements.map((e) => e.element.imageUrl));
+    const urls = new Set([...areaElements.map((e) => e.element.imageUrl), ...GROUND_TILES]);
+    const ground = area.ground ?? 'grass';
     Promise.all([...urls].map(loadImage))
-      .then(() => renderBackground(dims.w, dims.h, areaElements, area.ground ?? 'grass'))
-      .then((bg) => {
-        if (cancelled) return;
+      // the minimap's picture: a few pixels a tile (never more than full size)
+      .then(() => renderBackground(dims.w, dims.h, areaElements, ground, Math.min(TILE, Math.max(2, Math.ceil((MINIMAP_W * 3) / dims.w)))))
+      .then((mini) => {
+        if (cancelled) { releaseCanvas(mini); return; }
+        // the full-size picture is drawn chunk by chunk as it comes into view (never in the 3D view)
+        const bg = chunkedBackground(area.id, dims.w, dims.h, areaElements, ground, mini);
+        const me = selfRef.current;
+        if (me && !view3dRef.current) bg.warm(me.x, me.y);
+        backgroundRef.current?.dispose();
         backgroundRef.current = bg;
         setLoadingArt(false);
       });
     return () => { cancelled = true; };
-  }, [area, areaElements, dims]);
+  }, [area, areaElements, dims, sceneWait]);
 
   const selfAvatar = selfAvatarUrl ?? DEFAULT_AVATAR;
 
@@ -358,11 +662,12 @@ const SpaceGrid = ({ id }: { id: string }) => {
     if (!self) {
       selfRef.current = {
         x: serverPosition.x, y: serverPosition.y, rx: serverPosition.x, ry: serverPosition.y,
-        dir: "down", movingUntil: 0, name: user?.username ?? "You", avatar: selfAvatar, self: true,
+        dir: "down", vx: 0, vy: 0, speed: 0, heading: 0, name: user?.username ?? "You", avatar: selfAvatar, self: true,
       };
     } else {
       self.x = self.rx = serverPosition.x;
       self.y = self.ry = serverPosition.y;
+      self.vx = self.vy = self.speed = 0;
     }
     pathRef.current = [];
     targetRef.current = null;
@@ -377,7 +682,6 @@ const SpaceGrid = ({ id }: { id: string }) => {
 
   useEffect(() => {
     const actors = othersRef.current;
-    const now = performance.now();
     for (const [uid, u] of users) {
       if (uid === selfId) continue;
       // only players in the same area are drawn; the rest keep their state in `users`
@@ -386,14 +690,31 @@ const SpaceGrid = ({ id }: { id: string }) => {
       const avatar = u.avatar || DEFAULT_AVATAR;
       const name = u.username ?? "Player";
       if (!a) {
-        actors.set(uid, { x: u.x, y: u.y, rx: u.x, ry: u.y, dir: "down", movingUntil: 0, name, avatar, seat: u.seat ?? null });
+        actors.set(uid, { x: u.x, y: u.y, rx: u.x, ry: u.y, dir: "down", vx: 0, vy: 0, speed: 0, heading: 0, name, avatar, seat: u.seat ?? null });
         continue;
       }
       if (a.x !== u.x || a.y !== u.y) {
-        a.dir = u.x > a.x ? "right" : u.x < a.x ? "left" : u.y > a.y ? "down" : "up";
-        a.movingUntil = now + STEP_MS * 1.5;
         // far jumps (e.g. a resync) teleport instead of sliding across the map
-        if (Math.abs(u.x - a.rx) + Math.abs(u.y - a.ry) > 3) { a.rx = u.x; a.ry = u.y; }
+        if (Math.abs(u.x - a.rx) + Math.abs(u.y - a.ry) > 3) { a.rx = a.px = u.x; a.ry = a.py = u.y; a.steps = []; a.evx = a.evy = 0; }
+        else {
+          const t = performance.now();
+          const steps = (a.steps ?? []).filter(([at]) => t - at < 1500).slice(-8);
+          if (!steps.length) steps.push([t - 1000 / WALK_SPEED, a.x, a.y]); // setting off: assume a walking pace
+          // a diagonal arrives as two steps a moment apart: count them as one move to where it ended
+          const prev = steps[steps.length - 1]!;
+          if (steps.length > 1 && t - prev[0] < 130) { prev[1] = u.x; prev[2] = u.y; }
+          else steps.push([t, u.x, u.y]);
+          // velocity as the best-fit line through the recent steps: two steps that arrive together
+          // (a diagonal) or a step that drops out of the window barely change it
+          const n = steps.length, mt = steps.reduce((q, st) => q + st[0], 0) / n;
+          const mx = steps.reduce((q, st) => q + st[1], 0) / n, my = steps.reduce((q, st) => q + st[2], 0) / n;
+          let stt = 0, stx = 0, sty = 0;
+          for (const [at, sx, sy] of steps) { const d = (at - mt) / 1000; stt += d * d; stx += d * (sx - mx); sty += d * (sy - my); }
+          a.evx = stt > 0.004 ? stx / stt : (u.x - a.x) * WALK_SPEED;
+          a.evy = stt > 0.004 ? sty / stt : (u.y - a.y) * WALK_SPEED;
+          a.steps = steps;
+          if (a.px === undefined) { a.px = a.rx; a.py = a.ry; }
+        }
         a.x = u.x;
         a.y = u.y;
       }
@@ -441,6 +762,7 @@ const SpaceGrid = ({ id }: { id: string }) => {
   useEffect(() => {
     const emoji = lastEmote && emojiFor(lastEmote.emote);
     if (emoji) emotesRef.current.set(lastEmote.userId, { emoji, start: performance.now() });
+    if (lastEmote) worldRef.current?.emote(lastEmote.userId, lastEmote.emote, performance.now());
   }, [lastEmote]);
 
   // Private spaces can only be shared by the owner (the link carries the invite code)
@@ -464,6 +786,7 @@ const SpaceGrid = ({ id }: { id: string }) => {
     const isTyping = (e: KeyboardEvent) =>
       e.target instanceof HTMLElement && (e.target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName));
     const down = (e: KeyboardEvent) => {
+      shiftRef.current = e.shiftKey;
       if (isTyping(e) || e.ctrlKey || e.metaKey || e.altKey) return;
       const emote = EMOTES[Number(e.key) - 1];
       if (emote && !e.repeat) {
@@ -484,6 +807,18 @@ const SpaceGrid = ({ id }: { id: string }) => {
         setShowMinimap((v) => !v);
         return;
       }
+      if ((e.key.toLowerCase() === 'q' || e.key.toLowerCase() === 'r') && worldRef.current) {
+        worldRef.current.turn(e.key.toLowerCase() === 'q' ? Math.PI / 4 : -Math.PI / 4);
+        return;
+      }
+      if (e.key.toLowerCase() === 'v' && !e.repeat && canToggle3dRef.current) {
+        toggleViewRef.current();
+        return;
+      }
+      if (e.key.toLowerCase() === 'l' && !e.repeat) {
+        toggleLookRef.current();
+        return;
+      }
       const dir = KEY_DIRS[e.key.toLowerCase()];
       if (!dir) return;
       e.preventDefault();
@@ -493,10 +828,11 @@ const SpaceGrid = ({ id }: { id: string }) => {
       if (!e.repeat && tapsRef.current.length < 3) tapsRef.current.push(dir);
     };
     const up = (e: KeyboardEvent) => {
+      shiftRef.current = e.shiftKey;
       const dir = KEY_DIRS[e.key.toLowerCase()];
       if (dir) heldRef.current = heldRef.current.filter((d) => d !== dir);
     };
-    const clear = () => { heldRef.current = []; tapsRef.current = []; };
+    const clear = () => { heldRef.current = []; tapsRef.current = []; shiftRef.current = false; };
     window.addEventListener('keydown', down);
     window.addEventListener('keyup', up);
     window.addEventListener('blur', clear);
@@ -509,7 +845,7 @@ const SpaceGrid = ({ id }: { id: string }) => {
 
   // --- game loop ------------------------------------------------------------
   useEffect(() => {
-    if (!dims || loadingArt) return;
+    if (!dims || waiting) return;
     let raf = 0;
     let last = performance.now();
 
@@ -520,7 +856,7 @@ const SpaceGrid = ({ id }: { id: string }) => {
       // whole pixels only, so the 1:1 sprite never lands between pixels mid-step
       const px = Math.round(ax * TILE), py = Math.round(ay * TILE);
       const cx = px + TILE / 2, feet = py + TILE - 2;
-      const moving = now < a.movingUntil;
+      const moving = a.speed > 0.35;
       if (!a.seat) {
         // contact shadow: a soft core with a fainter rim, squashed slightly while stepping
         const squash = moving ? 0.9 + 0.1 * Math.abs(Math.sin(now / 100 * Math.PI / 3)) : 1;
@@ -549,16 +885,23 @@ const SpaceGrid = ({ id }: { id: string }) => {
         ctx.drawImage(img, 0, 0, FRAME, cropH, left, feet - FEET_Y, AVATAR_SIZE, cropH);
         return;
       }
-      const frame = DIR_BASE[a.dir] + (moving ? Math.floor(now / 100) % 6 : 0);
+      const frame = DIR_BASE[a.dir] + (moving ? Math.floor(now / (a.speed > 3.6 ? 70 : 100)) % 6 : 0);
       const sx = (frame % SHEET_COLS) * FRAME, sy = Math.floor(frame / SHEET_COLS) * FRAME;
       // standing still: a slow one-pixel breath so idle players don't look frozen
       const breathe = !moving && Math.floor((now + a.name.length * 397) / 700) % 2 === 1 ? 1 : 0;
       ctx.drawImage(img, sx, sy, FRAME, FRAME, left, feet - FEET_Y + breathe, AVATAR_SIZE, AVATAR_SIZE);
     };
 
+    // Where a player's labels hang: the point just above their head, in the canvas's current space.
+    const anchor2d = (a: Actor) => {
+      const p = drawPos(a);
+      return { cx: Math.round(p.x * TILE + TILE / 2), top: Math.round(p.y * TILE) + TILE - AVATAR_TOP };
+    };
+    let anchor = anchor2d;
+
     const drawName = (ctx: CanvasRenderingContext2D, a: Actor) => {
-      const { x: ax, y: ay } = drawPos(a);
-      const px = Math.round(ax * TILE + TILE / 2), py = Math.round(ay * TILE) + TILE - AVATAR_TOP - 10;
+      const { cx: px, top } = anchor(a);
+      const py = top - 10;
       ctx.font = NAME_FONT();
       const w = Math.ceil(ctx.measureText(a.name).width) + (a.self ? 20 : 12);
       const h = 17, x = px - w / 2, y = py - h / 2;
@@ -630,8 +973,8 @@ const SpaceGrid = ({ id }: { id: string }) => {
         const lines = wrap(ctx, bubble.text, 180, 3);
         const w = Math.ceil(Math.max(...lines.map((l) => ctx.measureText(l).width))) + 20;
         const h = lines.length * 16 + 12;
-        const cx = Math.round(drawPos(a).x * TILE + TILE / 2);
-        const tip = Math.round(drawPos(a).y * TILE) + TILE - AVATAR_TOP - 26;
+        const { cx, top } = anchor(a);
+        const tip = top - 26;
         const rect = { x: cx - w / 2, y: tip - h, w, h };
         for (let moved = true; moved;) {
           moved = false;
@@ -688,8 +1031,8 @@ const SpaceGrid = ({ id }: { id: string }) => {
         ctx.font = NAME_FONT();
         const tagHalf = ctx.measureText(a.name).width / 2 + (a.self ? 10 : 6);
         ctx.restore();
-        const tagY = drawPos(a).y * TILE + TILE - AVATAR_TOP - 10;
-        ctx.fillText(emote.emoji, drawPos(a).x * TILE + TILE / 2 + tagHalf + 14, tagY - t * 22);
+        const at = anchor(a);
+        ctx.fillText(emote.emoji, at.cx + tagHalf + 14, at.top - 10 - t * 22);
         ctx.globalAlpha = 1;
       }
     };
@@ -700,15 +1043,30 @@ const SpaceGrid = ({ id }: { id: string }) => {
     let lastMinimap = 0;
     const drawMinimap = (self: Actor) => {
       const mini = minimapRef.current;
-      const bg = backgroundRef.current;
-      if (!mini || !bg) return;
+      const full = backgroundRef.current;
+      const bg = full && full.area === shownAreaRef.current ? full.mini : null;
+      if (!mini) return;
       const dpr = window.devicePixelRatio || 1;
       const w = MINIMAP_W, h = Math.round(MINIMAP_W * dims.h / dims.w);
-      if (mini.width !== w * dpr) { mini.width = w * dpr; mini.height = h * dpr; }
+      const pw = Math.round(w * dpr), ph = Math.round(h * dpr);
+      if (mini.width !== pw || mini.height !== ph) { mini.width = pw; mini.height = ph; }
       const m = mini.getContext("2d")!;
       m.setTransform(dpr, 0, 0, dpr, 0, 0);
-      m.imageSmoothingEnabled = true;
-      m.drawImage(bg, 0, 0, w, h);
+      // until this area's picture is ready (3D starts without it): only the people, never the last area's map
+      m.clearRect(0, 0, w, h);
+      if (bg) {
+        // scale the background picture to the minimap's size once and reuse that
+        let small = miniBgRef.current;
+        if (!small || small.src !== bg || small.canvas.width !== pw) {
+          const c = document.createElement('canvas');
+          c.width = pw; c.height = ph;
+          const g = c.getContext('2d')!;
+          g.imageSmoothingEnabled = true;
+          g.drawImage(bg, 0, 0, c.width, c.height);
+          small = miniBgRef.current = { src: bg, canvas: c };
+        }
+        m.drawImage(small.canvas, 0, 0, w, h);
+      }
       const sx = w / dims.w, sy = h / dims.h;
       for (const a of othersRef.current.values()) {
         m.fillStyle = "#f8fafc";
@@ -727,25 +1085,115 @@ const SpaceGrid = ({ id }: { id: string }) => {
       const self = selfRef.current;
       if (!canvas || !self) { raf = requestAnimationFrame(tick); return; }
 
-      // step the local player one tile at a time while a direction key is held (or was just tapped)
-      const arrived = Math.abs(self.rx - self.x) < 0.05 && Math.abs(self.ry - self.y) < 0.05;
-      const canStep = arrived && now - lastStepRef.current >= STEP_MS;
-      const manual = canStep ? (tapsRef.current.shift() ?? heldRef.current[0] ?? touchDirRef.current ?? undefined) : undefined;
-      const dir = manual ?? (canStep ? pathRef.current.shift() : undefined);
-      if (dir) {
-        self.dir = dir;
-        const [dx, dy] = DIR_DELTA[dir];
-        const nx = self.x + dx, ny = self.y + dy;
-        if (isWalkable(nx, ny)) {
-          self.x = nx;
-          self.y = ny;
-          self.movingUntil = now + STEP_MS * 1.2;
-          lastStepRef.current = now;
-          moveUser(nx, ny);
-        } else {
-          // someone's route got blocked: stop rather than walk into the wall
-          pathRef.current = [];
-          targetRef.current = null;
+      // --- moving the local player ---------------------------------------------------------
+      // While a direction is held the player glides: a continuous position moved straight along
+      // the wished direction, with the tile (what the server and other players see) following it.
+      // A tapped route is walked tile by tile instead, and the drawn position chases it.
+      const lag = Math.hypot(self.x - self.rx, self.y - self.ry);
+      const arrived = lag < 0.08 && self.speed < 0.4;
+      const held = heldRef.current;
+      const pace = shiftRef.current || pathRef.current.length > 10 ? RUN_SPEED : WALK_SPEED;
+      const sdt = dt / 1000;
+      // Keys and the joystick are relative to the screen; in 3D the camera can be swung round, so
+      // "up" means away from the camera, whichever way that is on the map.
+      const yaw = view3d ? worldRef.current?.heading ?? 0 : 0;
+      const toWorld = (sx: number, sy: number): [number, number] | null => {
+        if (!sx && !sy) return null;
+        let wx = Math.cos(yaw) * sx - Math.sin(yaw) * sy, wy = -Math.sin(yaw) * sx - Math.cos(yaw) * sy;
+        // within a few degrees of an axis: straight along it, so corridors don't cause sidesteps
+        if (Math.abs(wx) < Math.abs(wy) * 0.14) wx = 0;
+        if (Math.abs(wy) < Math.abs(wx) * 0.14) wy = 0;
+        const len = Math.hypot(wx, wy);
+        return [wx / len, wy / len];
+      };
+      const SCREEN: Record<Direction, [number, number]> = { up: [0, 1], down: [0, -1], left: [-1, 0], right: [1, 0] };
+      const has = (d: Direction) => (held.includes(d) ? 1 : 0);
+      const wish = toWorld(has('right') - has('left'), has('up') - has('down'))
+        ?? (touchDirRef.current ? toWorld(...SCREEN[touchDirRef.current]) : null);
+      if (wish) {
+        glideRef.current = true;
+        tapsRef.current = [];
+      } else if (tapsRef.current.length) {
+        // a key pressed and released within one frame: one tile that way
+        const w = toWorld(...SCREEN[tapsRef.current.shift()!])!;
+        pathRef.current = [Math.abs(w[0]) >= Math.abs(w[1]) ? (w[0] > 0 ? 'right' : 'left') : (w[1] > 0 ? 'down' : 'up')];
+      }
+      if (!wish && pathRef.current.length) glideRef.current = false;
+
+      let dir: Direction | undefined;
+      // pressing a direction while seated stands you up (as walking away does on the server)
+      if (wish && self.seat && selfSeatRef.current && standSentRef.current !== selfSeatRef.current) {
+        standSentRef.current = selfSeatRef.current; // once per seat: the server's reply clears it
+        sitRef.current(null);
+      }
+      if (glideRef.current && (!self.seat || wish)) {
+        const REACH = 0.22; // how far towards a solid tile the body may lean out of its own (0.5 would touch it)
+        const cx = Math.round(self.rx);
+        const cy0 = Math.round(self.ry);
+        let tvx = wish ? wish[0] * pace : 0, tvy = wish ? wish[1] * pace : 0;
+        if (wish) {
+          // walking straight into something small (a desk, a notice board): steer round it if the way past is clear
+          const sx = Math.sign(wish[0]), sy = Math.sign(wish[1]);
+          const nearer = (off: number) => (off >= 0 ? [1, -1] : [-1, 1]);
+          if (sx && Math.abs(wish[1]) < 0.3 && !isWalkable(cx + sx, cy0) && (self.rx - cx) * sx > REACH - 0.1) {
+            const side = nearer(self.ry - cy0).find((sd) => isWalkable(cx, cy0 + sd) && isWalkable(cx + sx, cy0 + sd));
+            if (side) tvy = side * pace;
+          } else if (sy && Math.abs(wish[0]) < 0.3 && !isWalkable(cx, cy0 + sy) && (self.ry - cy0) * sy > REACH - 0.1) {
+            const side = nearer(self.rx - cx).find((sd) => isWalkable(cx + sd, cy0) && isWalkable(cx + sd, cy0 + sy));
+            if (side) tvx = side * pace;
+          }
+        }
+        // speed up and slow down over a moment rather than instantly
+        const k = 1 - Math.exp(-sdt * (wish ? 9 : 14));
+        self.vx += (tvx - self.vx) * k;
+        self.vy += (tvy - self.vy) * k;
+        // one axis at a time, stopping short of anything solid
+        const fromX = self.rx, fromY = self.ry;
+        Object.assign(self, moveBody({ x: self.rx, y: self.ry }, { x: self.vx, y: self.vy }, sdt, isWalkable, REACH));
+        // cutting a corner the tile couldn't follow (between a wall and a door, say): don't, rather
+        // than walk in and be pulled back
+        const doorAt = (x: number, y: number) => doorTilesRef.current.has(`${x},${y}`);
+        if (followStep(self, { x: self.rx, y: self.ry }, { x: self.vx, y: self.vy }, isWalkable, doorAt) === 'stuck') {
+          self.ry = fromY; self.vy = 0;
+          if (followStep(self, { x: self.rx, y: self.ry }, { x: self.vx, y: 0 }, isWalkable, doorAt) === 'stuck') { self.rx = fromX; self.vx = 0; }
+        }
+        if (!wish && Math.hypot(self.vx, self.vy) < 0.05) self.vx = self.vy = 0; // stands where it stopped
+        if (wish && Math.hypot(self.vx, self.vy) < 0.4) { self.heading = Math.atan2(wish[0], wish[1]); } // pushing against a wall: face it
+
+        // the tile follows, a step at a time (the server accepts one tile per move, 60 ms apart)
+        if (now - lastStepRef.current >= FOLLOW_STEP_MS) {
+          const step = followStep(self, { x: self.rx, y: self.ry }, { x: self.vx, y: self.vy }, isWalkable, doorAt);
+          if (step === 'stuck') {
+            // the body cut a corner the tile can't follow: bring it back to its tile
+            self.rx = self.x; self.ry = self.y; self.vx = self.vy = 0;
+          } else if (step) {
+            self.x = step.x;
+            self.y = step.y;
+            lastStepRef.current = now;
+            paceRef.current = pace;
+            moveUser(self.x, self.y);
+          }
+        }
+      } else {
+        const stepMs = 1000 / pace;
+        const canStep = lag < 1.4 && now - lastStepRef.current >= stepMs;
+        dir = canStep ? pathRef.current.shift() : undefined;
+        if (dir) {
+          const [dx, dy] = DIR_DELTA[dir];
+          const nx = self.x + dx, ny = self.y + dy;
+          if (isWalkable(nx, ny)) {
+            self.x = nx;
+            self.y = ny;
+            lastStepRef.current = now;
+            lastDirRef.current = dir;
+            paceRef.current = pace;
+            moveUser(nx, ny);
+          } else {
+            // the route got blocked: turn to face it, and drop the route rather than walk into the wall
+            if (self.speed < 0.4) { self.heading = HEADING[dir]; self.dir = dir; }
+            pathRef.current = [];
+            targetRef.current = null;
+          }
         }
       }
       // reached a tapped bench or board: use it
@@ -761,17 +1209,90 @@ const SpaceGrid = ({ id }: { id: string }) => {
         }
       }
 
-      // ease rendered positions toward their tiles
-      const speed = dt / STEP_MS;
+      // Everyone not gliding is drawn chasing a point with a little inertia: the local player on a
+      // tapped route chases the middle of their next step (so a staircase of steps is walked as a
+      // straight line), other players their predicted position.
+      const ease = 1 - Math.exp(-sdt * 13);
       for (const a of [self, ...othersRef.current.values()]) {
-        const dx = a.x - a.rx, dy = a.y - a.ry;
-        a.rx += Math.sign(dx) * Math.min(Math.abs(dx), speed);
-        a.ry += Math.sign(dy) * Math.min(Math.abs(dy), speed);
+        if (!(a.self && glideRef.current)) {
+          let aimX = a.x, aimY = a.y;
+          if (a.self) {
+            const route = pathRef.current;
+            if (route.length) {
+              // half a step ahead: on a staircase of steps these midpoints lie on one straight line
+              const [d1x, d1y] = DIR_DELTA[route[0]!];
+              aimX += d1x / 2; aimY += d1y / 2;
+            }
+          } else if (a.px !== undefined && a.py !== undefined) {
+            const last = a.steps?.[a.steps.length - 1]?.[0] ?? 0;
+            if (now - last > 750) { const stop = Math.exp(-sdt * 8); a.evx = (a.evx ?? 0) * stop; a.evy = (a.evy ?? 0) * stop; } // they have stopped
+            const pull = 1 - Math.exp(-sdt * 1.6);
+            a.px += (a.evx ?? 0) * sdt + (a.x - a.px) * pull;
+            a.py += (a.evy ?? 0) * sdt + (a.y - a.py) * pull;
+            // never more than most of a tile from where the server says they are
+            a.px = Math.min(a.x + 0.8, Math.max(a.x - 0.8, a.px));
+            a.py = Math.min(a.y + 0.8, Math.max(a.y - 0.8, a.py));
+            aimX = a.px; aimY = a.py;
+          }
+          const tx = aimX - a.rx, ty = aimY - a.ry, d = Math.hypot(tx, ty);
+          const top = a.self ? paceRef.current : Math.max(WALK_SPEED, Math.hypot(a.evx ?? 0, a.evy ?? 0) * 1.2, d * 3.4);
+          const want = d < 0.01 ? 0 : Math.min(top * (d > 1.8 ? d / 1.8 : 1), d / Math.max(sdt, 0.001));
+          a.vx += ((d ? (tx / d) * want : 0) - a.vx) * ease;
+          a.vy += ((d ? (ty / d) * want : 0) - a.vy) * ease;
+          a.rx += a.vx * sdt;
+          a.ry += a.vy * sdt;
+          if (d < 0.01 && Math.hypot(a.vx, a.vy) < 0.05) { a.rx = aimX; a.ry = aimY; a.vx = a.vy = 0; }
+        }
+        a.speed = Math.hypot(a.vx, a.vy);
+        if (a.speed > 0.4) {
+          a.heading = Math.atan2(a.vx, a.vy);
+          const ax = Math.abs(a.vx), ay = Math.abs(a.vy);
+          if (ax > ay * 1.2) a.dir = a.vx > 0 ? "right" : "left";
+          else if (ay > ax * 1.2) a.dir = a.vy > 0 ? "down" : "up";
+        }
       }
 
       // resize to the container
       const parent = canvas.parentElement;
       const cw = parent?.clientWidth ?? window.innerWidth, ch = parent?.clientHeight ?? window.innerHeight;
+      const world = view3d ? worldRef.current : null;
+      const actorList = [self, ...othersRef.current.values()];
+      if (world) {
+        // 3D: the world is drawn on the WebGL canvas underneath; this canvas only carries the labels
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        if (canvas.width !== Math.round(cw * dpr) || canvas.height !== Math.round(ch * dpr)) {
+          canvas.width = Math.round(cw * dpr);
+          canvas.height = Math.round(ch * dpr);
+        }
+        const ctx = canvas.getContext("2d")!;
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.clearRect(0, 0, cw, ch);
+        world.resize(cw, ch, dpr);
+        const t = targetRef.current;
+        if ((t?.since ?? 0) !== shownTargetRef.current) { shownTargetRef.current = t?.since ?? 0; world.setTarget(t, now); }
+        const ids = [selfId, ...othersRef.current.keys()];
+        const views: ActorView[] = actorList.map((a, i) => ({
+          id: ids[i]!, x: a.seat ? a.seat.x : a.rx, y: a.seat ? a.seat.y : a.ry, heading: a.heading, speed: a.speed,
+          avatar: a.avatar, seated: !!a.seat, seatFacing: a.seat ? seatFacing(elementsRef.current, a.seat, indoors) : 0, self: !!a.self,
+        }));
+        try {
+          world.frame(now, dt, { x: views[0]!.x, y: views[0]!.y }, views);
+        } catch (err) {
+          // keep the loop (and movement) alive; drop to the 2D map
+          console.warn('3D view failed, using the 2D map', err);
+          setGlOk(false);
+        }
+        anchor = (a: Actor) => {
+          const p = world.project(a.seat ? a.seat.x : a.rx, a.seat ? a.seat.y : a.ry, a.seat ? 0.86 : 1.1);
+          // behind the camera: park the label off-screen
+          return p.visible ? { cx: Math.round(p.x), top: Math.round(p.y) + 8 } : { cx: -9999, top: -9999 };
+        };
+        actorList.forEach((a) => drawName(ctx, a));
+        const speakers: [string, Actor][] = [[selfId, self], ...othersRef.current.entries()];
+        drawBubbles(ctx, speakers, now);
+        drawEmotes(ctx, speakers, now);
+      } else {
+      anchor = anchor2d;
       // backing store at device resolution: pixel art scales by a whole factor on retina
       // screens instead of being upscaled by the compositor, and canvas text stays sharp
       const dpr = Math.min(3, Math.max(1, Math.round((window.devicePixelRatio || 1) * 2) / 2));
@@ -798,11 +1319,11 @@ const SpaceGrid = ({ id }: { id: string }) => {
       ctx.scale(zoom, zoom);
       ctx.translate(-Math.round(camX), -Math.round(camY));
       const bg = backgroundRef.current;
-      if (bg) {
-        // blit only the visible part of the (very large) background
+      if (bg && bg.area === shownAreaRef.current && bg.width === dims.w && bg.height === dims.h) { // (not the last area's while the next loads)
+        // only the chunks in view are drawn (and rendered the first time they're seen)
         const sx = Math.max(0, Math.floor(camX)), sy = Math.max(0, Math.floor(camY));
-        const sw = Math.min(bg.width - sx, Math.ceil(vw) + 2), sh = Math.min(bg.height - sy, Math.ceil(vh) + 2);
-        if (sw > 0 && sh > 0) ctx.drawImage(bg, sx, sy, sw, sh, sx, sy, sw, sh);
+        const sw = Math.min(dims.w * TILE - sx, Math.ceil(vw) + 2), sh = Math.min(dims.h * TILE - sy, Math.ceil(vh) + 2);
+        if (sw > 0 && sh > 0) bg.draw(ctx, sx, sy, sw, sh);
       }
       if (targetRef.current) {
         // a pulsing ring on the tile being walked to
@@ -909,6 +1430,7 @@ const SpaceGrid = ({ id }: { id: string }) => {
       }
       ctx.fillStyle = vignette.fill;
       ctx.fillRect(0, 0, cw, ch);
+      }
 
       // HUD updates that don't need 60fps
       if (now - lastPlaceCheck > 250) {
@@ -941,13 +1463,19 @@ const SpaceGrid = ({ id }: { id: string }) => {
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [dims, loadingArt, isWalkable, sprites, moveUser, selfId, places, indoors, area, interact, screens]);
+  }, [dims, waiting, isWalkable, sprites, moveUser, selfId, places, indoors, area, interact, screens, view3d]);
 
   // Where the shown screen's picture is on the page (the video is laid over it), and how loud
   // the room's copy is from where you stand: full within 2 tiles, silent 14 tiles away.
-  const worldRect = useCallback((): Rect | null => {
-    const sc = shownScreen, cam = cameraRef.current;
+  const rectOf = useCallback((sc: ScreenSpot | null): Rect | null => {
+    const cam = cameraRef.current;
     if (!sc || !canvasRef.current) return null;
+    if (view3dRef.current) {
+      // in 3D: the room's screen, or outdoors the screen's cut-out; null while it can't be seen
+      const [l, t, r, b] = sc.inset;
+      const w = sc.width * TILE, h = sc.height * TILE;
+      return worldRef.current?.screenRect(sc.screenId, { x: sc.x, y: sc.y, w: sc.width, h: sc.height, inset: [l / w, t / h, r / w, b / h] }) ?? null;
+    }
     const [l, t, r, b] = sc.inset;
     return {
       left: (sc.x * TILE + l - cam.x) * cam.zoom,
@@ -955,7 +1483,40 @@ const SpaceGrid = ({ id }: { id: string }) => {
       width: (sc.width * TILE - l - r) * cam.zoom,
       height: (sc.height * TILE - t - b) * cam.zoom,
     };
-  }, [shownScreen]);
+  }, []);
+  const worldRect = useCallback(() => rectOf(shownScreen), [rectOf, shownScreen]);
+
+  // A shared screen plays on the room's own screen when there is one: the TV, projector or cinema
+  // screen nearest the presenter when they started (and not one already running a watch party).
+  const presenterId = media.sharing ? selfId : media.remote.find((r) => r.screen)?.userId ?? null;
+  const [shareSpot, setShareSpot] = useState<ScreenSpot | null>(null);
+  useEffect(() => {
+    if (!presenterId) { setShareSpot(null); return; }
+    setShareSpot((cur) => {
+      const open = screens.filter((sc) => !watching.has(sc.screenId));
+      if (cur && open.some((sc) => sc.screenId === cur.screenId)) return cur; // stays put while they present
+      // a computer lab without a big screen: the monitors carry it (in 3D, where they are real screens)
+      const lab = view3d && indoors && areaElements.some((e) => e.element.id === 'campus-pc-desk');
+      if (!open.length) return lab ? cur?.screenId === 'monitors' ? cur : { screenId: 'monitors', label: 'computer screens', x: 0, y: 0, width: 0, height: 0, inset: [0, 0, 0, 0] } : null;
+      const who = presenterId === selfId ? selfRef.current : othersRef.current.get(presenterId);
+      if (!who) return null;
+      const px = who.seat ? who.seat.x : who.x, py = who.seat ? who.seat.y : who.y;
+      return open.sort((p, q) => screenDistance(p, px, py) - screenDistance(q, px, py))[0]!;
+    });
+  }, [presenterId, screens, watching, selfId, view3d, indoors, areaElements]);
+  const screenMount = useMemo<ScreenMount | null>(() => {
+    // in 3D only rooms have real screens to play on; the open-air screen is a flat cut-out there
+    if (!shareSpot || (view3d && !indoors)) return null;
+    return {
+      label: shareSpot.label,
+      attach: (video) => {
+        shareVideoRef.current = video ? { id: shareSpot.screenId, video } : null;
+        if (view3d) worldRef.current?.showOnScreen(shareSpot.screenId, video);
+        return view3d;
+      },
+      rect: () => rectOf(shareSpot),
+    };
+  }, [shareSpot, view3d, indoors, rectOf]);
   const proximity = useCallback(() => {
     const sc = shownScreen, self = selfRef.current;
     if (!sc || !self) return 0;
@@ -965,28 +1526,57 @@ const SpaceGrid = ({ id }: { id: string }) => {
 
   // --- tap / click to walk ------------------------------------------------------------------
   const pressRef = useRef<{ x: number; y: number; id: number } | null>(null);
+  const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const draggedRef = useRef(false);
+  const walkToTileRef = useRef<(x: number, y: number) => void>(() => undefined);
   const walkTo = useCallback((clientX: number, clientY: number) => {
     const canvas = canvasRef.current, self = selfRef.current;
     if (!canvas || !self || !dims) return;
     const r = canvas.getBoundingClientRect();
     const cam = cameraRef.current;
-    const tx = Math.floor(((clientX - r.left) / cam.zoom + cam.x) / TILE);
-    const ty = Math.floor(((clientY - r.top) / cam.zoom + cam.y) / TILE);
+    const world = worldRef.current, px = clientX - r.left, py = clientY - r.top;
+    if (world) {
+      // clicked on another player's body (in 3D they stand up off the ground): message them
+      // (the one in front, lowest on screen, when two overlap)
+      let hit: { uid: string; a: Actor; at: number } | null = null;
+      for (const [uid, a] of othersRef.current) {
+        const ax = a.seat ? a.seat.x : a.rx, ay = a.seat ? a.seat.y : a.ry;
+        const feet = world.project(ax, ay, 0), head = world.project(ax, ay, a.seat ? 0.86 : 1.0);
+        const tall = feet.y - head.y;
+        if (feet.visible && tall > 4 && py >= head.y - tall * 0.1 && py <= feet.y && Math.abs(px - feet.x) <= tall * 0.3 && (!hit || feet.y > hit.at)) {
+          hit = { uid, a, at: feet.y };
+        }
+      }
+      if (hit) {
+        setDmWith({ userId: hit.uid, username: hit.a.name, avatar: hit.a.avatar });
+        return;
+      }
+    }
+    const picked = world?.pick(px, py);
+    if (world && !picked) return;
+    const tx = picked ? picked.x : Math.floor(((clientX - r.left) / cam.zoom + cam.x) / TILE);
+    const ty = picked ? picked.y : Math.floor(((clientY - r.top) / cam.zoom + cam.y) / TILE);
+    walkToTileRef.current(tx, ty);
+  }, [dims]);
+  const walkToTile = useCallback((tx: number, ty: number) => {
+    const self = selfRef.current;
+    if (!self || !dims) return;
     if (tx < 0 || ty < 0 || tx >= dims.w || ty >= dims.h) return;
-    // clicked another player (their feet tile or the tile their head is drawn on): message them
+    // clicked another player (their feet tile, or on the flat map the tile their head is drawn on): message them
+    const flat = !worldRef.current;
     for (const [uid, a] of othersRef.current) {
       const p = a.seat ?? { x: Math.round(a.rx), y: Math.round(a.ry) };
-      if (tx === p.x && (ty === p.y || ty === p.y - 1)) {
+      if (tx === p.x && (ty === p.y || (flat && ty === p.y - 1))) {
         setDmWith({ userId: uid, username: a.name, avatar: a.avatar });
         return;
       }
     }
     // tapped something you can use (a bench, a board)? walk up to it and use it
-    const usable = elementsRef.current.some((e) =>
-      ['campus-notice-board', 'campus-sign-welcome', 'campus-sign-hostels', 'campus-bench', 'campus-chair', 'campus-chair-red',
-        'campus-seat-row', 'campus-bench-long', 'campus-sofa'].includes(e.element.id) &&
-      tx >= e.x && tx < e.x + e.element.width && ty >= e.y && ty < e.y + e.element.height);
+    const usable = usableAt(elementsRef.current, tx, ty);
     const exact = isWalkable(tx, ty) && !usable;
+    // the middle of a forest or a building: nothing next to it to walk to, so don't search the
+    // whole map to find that out
+    if (!exact && ![-1, 0, 1].some((dx) => [-1, 0, 1].some((dy) => (dx || dy) && isWalkable(tx + dx, ty + dy)))) return;
     const goal = exact
       ? (x: number, y: number) => x === tx && y === ty
       // a blocked tile (a tree, a building, a bench): the nearest free tile next to it
@@ -1002,6 +1592,15 @@ const SpaceGrid = ({ id }: { id: string }) => {
     // already next to it (empty path): the game loop uses it on the next frame
     targetRef.current = { x: end.x, y: end.y, interact: usable, since: performance.now() };
   }, [dims, isWalkable, doorTiles]);
+  walkToTileRef.current = walkToTile;
+  // local development only: lets test scripts walk the player to a tile (window.__walkToTile(x, y))
+  useEffect(() => {
+    if (window.location.hostname !== 'localhost') return;
+    (window as unknown as { __walkToTile?: (x: number, y: number) => void }).__walkToTile = (x, y) => walkToTileRef.current(x, y);
+    (window as unknown as { __others?: () => unknown }).__others = () => [...othersRef.current.values()].map((a) => [a.rx, a.ry]);
+    (window as unknown as { __cam?: () => unknown }).__cam = () => worldRef.current?.cameraPosition ?? null;
+    (window as unknown as { __self?: () => unknown }).__self = () => selfRef.current && ({ x: selfRef.current.x, y: selfRef.current.y, rx: selfRef.current.rx, ry: selfRef.current.ry, area: areaRef.current, yaw: worldRef.current?.heading ?? null });
+  }, []);
 
   if (error) return (
     <div role="alert" className="flex h-dvh flex-col items-center justify-center gap-3 bg-[#0e1813] p-8 text-center text-plate">
@@ -1034,16 +1633,14 @@ const SpaceGrid = ({ id }: { id: string }) => {
           </p>
           {!touch && (
             <p className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-white/60">
-              {([['WASD', 'walk'], ['Enter', 'chat'], ['1–6', 'emote'], ['E', 'use'], ['M', 'map']] as const).map(([k, label]) => (
+              {([['WASD', 'walk'], ['Shift', 'run'], ['Enter', 'chat'], ['1–6', 'emote'], ['E', 'use'], ['M', 'map'], ...(view3d ? [['L', 'mouse look'], ['Scroll', 'zoom']] : [])] as string[][]).map(([k, label]) => (
                 <span key={k} className="flex items-center gap-1">
                   <kbd className="rounded bg-white/10 px-1 py-px font-sans text-[10px] font-bold text-white/85 shadow-[inset_0_-1px_0_rgb(255_255_255/0.12)]">{k}</kbd>{label}
                 </span>
               ))}
             </p>
           )}
-          {indoors && <p className="mt-2 text-xs text-emerald-200">{/-\d+f$/.test(area!.id)
-            ? 'Take the stairs (orange arrows) down to the ground floor.'
-            : touch ? 'Step on the green mat to go back outside. Green arrows lead upstairs.' : 'Walk onto the green mat at the bottom to go back outside. Green arrows lead upstairs.'}</p>}
+          {indoors && <p className="mt-2 text-xs text-emerald-200">{roomHint(area!.id, areaElements, touch)}</p>}
         </div>
         <button
           type="button"
@@ -1154,7 +1751,8 @@ const SpaceGrid = ({ id }: { id: string }) => {
           <canvas
             ref={minimapRef}
             aria-label="Minimap"
-            className="hud rounded-xl p-0 ring-2 ring-[#0e1813]/70"
+            // (while waiting it still holds the last place's map)
+            className={cn('hud rounded-xl p-0 ring-2 ring-[#0e1813]/70', waiting && 'invisible')}
             style={{ width: touch ? 140 : MINIMAP_W, height: dims ? Math.round((touch ? 140 : MINIMAP_W) * dims.h / dims.w) : 0 }}
           />
         )}
@@ -1166,6 +1764,28 @@ const SpaceGrid = ({ id }: { id: string }) => {
         >
           <MapIcon className="size-3.5" /> {showMinimap ? 'Hide map' : 'Show map'}{!touch && ' (M)'}
         </button>
+        {scene3d && glOk && (
+          <button
+            type="button"
+            onClick={toggleView}
+            aria-pressed={prefer3d}
+            title={prefer3d ? 'Switch to the flat map' : 'Switch to the 3D view'}
+            className="flex h-8 items-center gap-1.5 rounded-lg hud px-3 text-xs font-semibold text-white hover:bg-[#1d2e26]/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300/70"
+          >
+            <Box className="size-3.5" /> {prefer3d ? '2D map' : '3D view'}{!touch && ' (V)'}
+          </button>
+        )}
+        {view3d && !touch && (
+          <button
+            type="button"
+            onClick={toggleLook}
+            aria-pressed={mouseLook}
+            title="Capture the mouse and look around by moving it, as in a game. Esc lets go. Holding the right mouse button does the same while it is down."
+            className="flex h-8 items-center gap-1.5 rounded-lg hud px-3 text-xs font-semibold text-white hover:bg-[#1d2e26]/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300/70"
+          >
+            <MousePointer2 className="size-3.5" /> Mouse look (L)
+          </button>
+        )}
         {touch && canFullscreen && (
           <button type="button" onClick={toggleFullscreen} aria-pressed={fullscreen}
             className="flex h-8 items-center gap-1.5 rounded-lg hud px-3 text-xs font-semibold text-white active:bg-[#1d2e26]/90">
@@ -1173,9 +1793,9 @@ const SpaceGrid = ({ id }: { id: string }) => {
           </button>
         )}
       </div>
-      {loadingArt && (
+      {waiting && (
         <div role="status" className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 bg-[#0e1813]/85 text-plate backdrop-blur-sm">
-          <span aria-hidden className="avatar-sprite" data-walking="true" style={{ backgroundImage: `url("${selfAvatar}")` }} />
+          <AvatarSprite url={selfAvatar} walking />
           <p className="font-pixel text-3xl leading-none">{indoors ? `Entering ${area!.name}…` : 'Walking to campus…'}</p>
         </div>
       )}
@@ -1230,17 +1850,65 @@ const SpaceGrid = ({ id }: { id: string }) => {
         screenStream={media.screenStream}
         sharing={media.sharing}
         onStopSharing={media.toggleScreen}
+        screenMount={screenMount}
       />
+      {mouseLook && (
+        <p role="status" className="pointer-events-none absolute left-1/2 top-[4.5rem] z-30 flex -translate-x-1/2 items-center gap-1.5 whitespace-nowrap rounded-full hud px-3 py-1 text-xs font-medium text-white/90">
+          Mouse look on
+          <kbd className="rounded bg-white/10 px-1 py-px font-sans text-[10px] font-bold text-white/85">Esc</kbd>
+          to release
+        </p>
+      )}
+      {view3d && <canvas ref={glRef} aria-hidden className="absolute inset-0 h-full w-full" />}
       <canvas
         ref={canvasRef}
         className="absolute inset-0 h-full w-full"
-        style={{ imageRendering: "pixelated", touchAction: "none" }}
+        style={{ imageRendering: view3d ? "auto" : "pixelated", touchAction: "none" }}
+        onWheel={(e) => worldRef.current?.zoomBy(e.deltaY > 0 ? 1.1 : 1 / 1.1)}
         // a tap (or click) that didn't drag walks there
-        onPointerDown={(e) => { pressRef.current = { x: e.clientX, y: e.clientY, id: e.pointerId }; }}
+        // a tap (or click) that didn't drag walks there; in 3D a drag looks around and a pinch zooms
+        onContextMenu={(e) => e.preventDefault()}
+        onPointerDown={(e) => {
+          if (e.button === 2 && e.pointerType === 'mouse') {
+            // right button held: look around for as long as it is down
+            rightHeldRef.current = true;
+            if (worldRef.current && !document.pointerLockElement) { holdLookRef.current = true; lockPointer(); }
+            return;
+          }
+          if (document.pointerLockElement) return; // the pointer is captured: clicks don't point at anything
+          pressRef.current = { x: e.clientX, y: e.clientY, id: e.pointerId };
+          pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+          draggedRef.current = pointersRef.current.size > 1;
+          e.currentTarget.setPointerCapture(e.pointerId);
+        }}
+        onPointerMove={(e) => {
+          const pts = pointersRef.current, prev = pts.get(e.pointerId), world = worldRef.current;
+          if (!prev || !world) return;
+          if (pts.size === 1) {
+            const p = pressRef.current;
+            if (draggedRef.current || (p && Math.hypot(e.clientX - p.x, e.clientY - p.y) >= 10)) {
+              draggedRef.current = true;
+              world.orbit(e.clientX - prev.x, e.clientY - prev.y);
+            }
+          } else if (pts.size === 2) {
+            const other = [...pts.entries()].find(([id]) => id !== e.pointerId)![1];
+            const before = Math.hypot(prev.x - other.x, prev.y - other.y), after = Math.hypot(e.clientX - other.x, e.clientY - other.y);
+            if (before > 0 && after > 0) world.zoomBy(before / after);
+          }
+          pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        }}
+        onPointerCancel={(e) => { pointersRef.current.delete(e.pointerId); pressRef.current = null; }}
         onPointerUp={(e) => {
+          if (e.button === 2) {
+            rightHeldRef.current = false;
+            // not captured yet: holdLookRef stays set, so the capture is let go the moment it's granted
+            if (holdLookRef.current && document.pointerLockElement) { holdLookRef.current = false; document.exitPointerLock(); }
+            return;
+          }
           const p = pressRef.current;
           pressRef.current = null;
-          if (p && p.id === e.pointerId && Math.hypot(e.clientX - p.x, e.clientY - p.y) < 10) walkTo(e.clientX, e.clientY);
+          pointersRef.current.delete(e.pointerId);
+          if (!draggedRef.current && p && p.id === e.pointerId && Math.hypot(e.clientX - p.x, e.clientY - p.y) < 10) walkTo(e.clientX, e.clientY);
         }}
       />
     </div>

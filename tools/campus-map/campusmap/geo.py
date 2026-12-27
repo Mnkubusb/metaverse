@@ -2,9 +2,13 @@
 import math
 from dataclasses import dataclass
 
-from .corrections import COURTYARDS, DEFAULT_ROOF, QUADS, RING_DEPTH, ROOF
+from .corrections import (COURSES, COURTYARDS, DEFAULT_ROOF, EXTRA, EXTRA_ROOF, NOT_BUILDINGS, QUADS,
+                          RING_DEPTH, ROOF, TRACED)  # noqa: F401 (TRACED: for generate.py)
 
-BBOX = (82.1280, 22.1340, 82.1330, 22.1385)  # W, S, E, N
+BBOX = (82.1246, 22.1296, 82.1350, 22.1398)  # W, S, E, N: the whole campus boundary
+CAMPUS_WAY = 1467767888  # OSM outline of "Government Engineering College Koni"
+EXTRA_ID = 8_000_000  # ids of buildings from extra-buildings.json start here
+TRACED_ID = 8_500_000  # ids of corrections.TRACED start here
 METERS_PER_TILE = 3.0
 MARGIN = 2  # grass tiles around the bbox
 M_PER_DEG = 111320.0
@@ -78,14 +82,16 @@ class Feature:
     points: list              # [(x, y), ...] tile coords; polygons repeat first point last
     osm_id: int
     width: int = 0            # roads: tiles
-    sub: str | None = None    # asphalt: parking | motorcycle_parking
+    sub: str | None = None    # asphalt: parking | motorcycle_parking; building: shelter (roof on posts)
     yard: int = 0             # buildings: wing depth when the building rings a courtyard
     style: str | None = None  # buildings: roof style (corrections.ROOF)
     template: str | None = None  # buildings: interior template (areas.TEMPLATES); default from the name
     storeys: int = 0          # buildings: floors with interiors (0 = corrections.FLOORS / 1)
+    true: bool = False        # roads: drawn close to their real course (raster.snap45)
 
 
-ROAD_WIDTH = {"service": 2, "residential": 3, "tertiary": 3}
+ROAD_WIDTH = {"service": 2, "residential": 3, "unclassified": 3, "tertiary": 3, "primary": 4}
+THROUGH_ROADS = {"tertiary", "primary"}  # public roads along the campus: drawn even outside it
 
 
 def classify(tags):
@@ -110,8 +116,29 @@ def classify(tags):
     return None
 
 
-def load_features(osm_json, proj):
+def inside(poly, lon, lat):
+    """Ray-casting point-in-polygon test on (lon, lat) pairs."""
+    hit = False
+    for (x1, y1), (x2, y2) in zip(poly, poly[1:] + poly[:1]):
+        if (y1 > lat) != (y2 > lat) and lon < x1 + (lat - y1) * (x2 - x1) / (y2 - y1):
+            hit = not hit
+    return hit
+
+
+def load_features(osm_json, proj, extra=None, traced=()):
+    """Features from the OSM JSON, plus the machine-traced buildings in `extra` (the parsed
+    extra-buildings.json) and the hand-traced outlines `traced` (corrections.TRACED). When the data holds the campus outline (CAMPUS_WAY), buildings and
+    campus roads outside it are dropped: neighbouring institutions and housing aren't ours."""
     nodes = {e["id"]: (e["lat"], e["lon"]) for e in osm_json["elements"] if e["type"] == "node"}
+    campus = next(([(nodes[n][1], nodes[n][0]) for n in e["nodes"] if n in nodes]
+                   for e in osm_json["elements"] if e["type"] == "way" and e["id"] == CAMPUS_WAY), None)
+
+    def on_campus(lls, every=False):
+        if not campus:
+            return True
+        test = (inside(campus, lon, lat) for lat, lon in lls)
+        return all(test) if every else any(test)
+
     feats = []
     for e in osm_json["elements"]:
         if e["type"] != "way":
@@ -121,11 +148,19 @@ def load_features(osm_json, proj):
         if c is None:
             continue
         kind, width, sub = c
-        pts = [proj.to_tile(*nodes[n]) for n in e["nodes"] if n in nodes]
+        lls = [nodes[n] for n in e["nodes"] if n in nodes]
+        if kind == "road" and tags.get("highway") not in THROUGH_ROADS and not on_campus(lls):
+            continue
+        if kind != "road" and lls and not on_campus([(sum(p[0] for p in lls) / len(lls), sum(p[1] for p in lls) / len(lls))]):
+            continue
+        if e["id"] in COURSES:
+            first, last, via = COURSES[e["id"]]
+            lls = lls[:first + 1] + via + lls[last:]
+        pts = [proj.to_tile(*ll) for ll in lls]
         if len(pts) < (2 if kind == "road" else 4):
             continue
         name = display_name(tags.get("name"))
-        f = Feature(kind=kind, name=name, points=pts, osm_id=e["id"], width=width, sub=sub)
+        f = Feature(kind=kind, name=name, points=pts, osm_id=e["id"], width=width, sub=sub, true=kind == "road")
         if kind == "building":
             f.style = ROOF.get(name, DEFAULT_ROOF)
             f.yard = RING_DEPTH.get(name, 0)
@@ -133,4 +168,30 @@ def load_features(osm_json, proj):
                 ring = [proj.to_tile(lat, lon) for lat, lon in ((n, w), (n, e_), (s_, e_), (s_, w), (n, w))]
                 feats.append(Feature(kind="courtyard", name=name, points=ring, osm_id=e["id"] * 10 + k))
         feats.append(f)
+    feats += extra_buildings(extra, proj, on_campus)
+    for i, t in enumerate(traced):
+        ring = [*t["ring"], t["ring"][0]]
+        if on_campus(t["ring"]):
+            kind = t.get("kind", "building")
+            feats.append(Feature(kind=kind, name=None, points=[proj.to_tile(*ll) for ll in ring], osm_id=TRACED_ID + i,
+                                 sub=t.get("sub"), style=t.get("style"), storeys=1 if kind == "building" else 0))
+    return feats
+
+
+def extra_buildings(extra, proj, on_campus=lambda lls: True):
+    """Buildings from extra-buildings.json. corrections.EXTRA names some of them; several
+    outlines with the same name are one building (they share an id, so they fill as one)."""
+    if not extra:
+        return []
+    feats, ids = [], {}
+    for i, b in enumerate(extra["buildings"]):
+        lls = [(lat, lon) for lon, lat in b["ring"]]
+        if b["id"] in NOT_BUILDINGS:
+            continue
+        if not on_campus([(sum(p[0] for p in lls) / len(lls), sum(p[1] for p in lls) / len(lls))]):
+            continue
+        name = EXTRA.get(b["id"])
+        fid = ids.setdefault(name, EXTRA_ID + i) if name else EXTRA_ID + i
+        feats.append(Feature(kind="building", name=name, points=[proj.to_tile(*ll) for ll in lls], osm_id=fid,
+                             style=ROOF.get(name, EXTRA_ROOF), storeys=0 if name else 1))
     return feats

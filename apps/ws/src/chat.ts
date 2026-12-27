@@ -19,24 +19,8 @@ export function cleanChatText(raw: unknown): string | null {
     return text;
 }
 
-// Token bucket: allows a burst of `burst` actions, refilled at one every `refillMs`.
-export class RateLimiter {
-    private tokens: number;
-    private last = Date.now();
-
-    constructor(private readonly burst: number, private readonly refillMs: number) {
-        this.tokens = burst;
-    }
-
-    take(): boolean {
-        const now = Date.now();
-        this.tokens = Math.min(this.burst, this.tokens + (now - this.last) / this.refillMs);
-        this.last = now;
-        if (this.tokens < 1) return false;
-        this.tokens -= 1;
-        return true;
-    }
-}
+export { RateLimiter } from "./rateLimit";
+import { RateLimiter } from "./rateLimit";
 
 // Chat: a burst of 5 messages, then one every 2 seconds.
 export const chatRateLimiter = () => new RateLimiter(5, 2000);

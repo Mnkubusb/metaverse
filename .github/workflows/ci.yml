@@ -58,6 +58,22 @@ jobs:
           pnpm --dir apps/ws run check-types
           pnpm --dir apps/web run check-types
 
+      - name: Unit tests
+        run: |
+          node --experimental-strip-types apps/web/test/follow.test.mjs
+          node --experimental-strip-types apps/web/test/chunks.test.mjs
+          node --experimental-strip-types apps/web/test/pictures.test.mjs
+          node --experimental-strip-types apps/web/test/rooms.test.mjs
+          node apps/web/test/world3d.test.mjs
+          node apps/ws/test/blocked-tiles.test.mjs
+          node apps/ws/test/move-limit.test.mjs
+          node packages/db/test/repin.test.mjs
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Map generator tests
+        run: uv run --with pillow --with pytest pytest tools/campus-map/tests -q
+
       # errors only for now; the existing warnings are tracked separately
       - name: Lint web
         run: pnpm --dir apps/web exec next lint
@@ -72,6 +88,7 @@ jobs:
         run: |
           pnpm --dir packages/db exec prisma migrate deploy
           pnpm --dir packages/db exec node scripts/seed.js
+          node packages/db/test/rebuild.test.js
 
       - name: Start API and WebSocket servers
         run: |

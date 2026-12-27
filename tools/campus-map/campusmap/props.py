@@ -351,7 +351,23 @@ PROP_SIZES = {k: _size(p) for k, (p, _) in SPRITES.items()}
 PROP_LAYERS = {k: layer for k, (_, layer) in SPRITES.items()}
 
 
+def sheet_roof(edges=""):
+    """One tile of a blue profiled-sheet roof; `edges` (of t, b, l, r) get a dark rim."""
+    im, d = canvas(1, 1)
+    blue = (92, 122, 182)
+    d.rectangle((0, 0, T, T), fill=blue + (255,))
+    for x in range(0, T, 8):
+        d.line((x + 1, 0, x + 1, T), fill=shade(blue, 26), width=2)
+        d.line((x + 5, 0, x + 5, T), fill=shade(blue, -20))
+    rim = {"t": (0, 0, T, 2), "b": (0, T - 3, T, T), "l": (0, 0, 2, T), "r": (T - 3, 0, T, T)}
+    for e in edges:
+        d.rectangle(rim[e], fill=shade(blue, -48))
+    return im
+
+
 def render_all(public_dir):
+    for edges in ("", "t", "b", "l", "r", "tl", "tr", "bl", "br"):
+        sheet_roof(edges).save(public_dir / f"roof-e{'-' if edges else ''}{edges}.png", optimize=True)
     for key, (painter, _) in SPRITES.items():
         painter().save(public_dir / f"{key}.png", optimize=True)
     # invisible blocker laid over water, tracks and fences

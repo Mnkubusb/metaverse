@@ -7,6 +7,9 @@ const MAP_URL = '/campus/overview.png';
 const MAP_W = 176;
 const MAP_H = 171;
 
+/** The college gate on the public road, which the sign-in pages look at. */
+export const COLLEGE_GATE: [number, number] = [84, 114];
+
 // Avatar sheets: 5x5 grid of 80px frames, 6 frames per direction (same layout spaceGrid.tsx draws).
 const SHEET_COLS = 5;
 const DIR_BASE = { down: 0, right: 6, left: 12, up: 18 } as const;
@@ -24,18 +27,18 @@ type Walker = {
 };
 
 // Routes follow real roads, footpaths and courtyards on the generated map.
-const WALKERS: Walker[] = [
-  { avatar: '/avatars/cse-blue.png', route: [[40, 69.8], [70, 69.8]], speed: 2.1, start: 3 },
-  { avatar: '/avatars/rose.png', route: [[69, 70.8], [44, 70.8]], speed: 1.8, start: 6 },
-  { avatar: '/avatars/forest.png', route: [[71.5, 72], [71.5, 95]], speed: 1.6, start: 0 },
-  { avatar: '/avatars/violet.png', route: [[53.5, 64], [53.5, 108]], speed: 1.9, start: 4 },
-  { avatar: '/avatars/crimson.png', route: [[80, 62.8], [95, 62.8]], speed: 2.3, start: 1 },
+export const WALKERS: Walker[] = [
+  { avatar: '/avatars/cse-blue.png', route: [[33.6, 76], [33.6, 98]], speed: 2.1, start: 3 },
+  { avatar: '/avatars/rose.png', route: [[69, 70.5], [50, 70.5]], speed: 1.8, start: 6 },
+  { avatar: '/avatars/forest.png', route: [[72, 74], [72, 94]], speed: 1.6, start: 0 },
+  { avatar: '/avatars/violet.png', route: [[51.4, 86], [51.8, 91.5], [52.5, 97], [53.4, 108]], speed: 1.9, start: 4 },
+  { avatar: '/avatars/crimson.png', route: [[81, 62.8], [95, 62.8]], speed: 2.3, start: 1 },
   { avatar: '/avatars/teal.png', route: [[58, 56.8], [70, 56.8]], speed: 2.0, start: 12 },
-  { avatar: '/avatars/classic.png', route: [[79, 84.8], [91, 84.8], [91, 81.8]], speed: 1.5, start: 2 },
-  { avatar: '/avatars/charcoal.png', route: [[51.5, 12], [51.5, 44]], speed: 2.4, start: 7 },
+  { avatar: '/avatars/classic.png', route: [[79, 83.8], [88, 83.8], [88, 81.8]], speed: 1.5, start: 2 },
+  { avatar: '/avatars/charcoal.png', route: [[42.6, 12], [42.6, 25], [43.6, 27], [43.6, 44]], speed: 2.4, start: 7 },
 ];
 
-function routeLength(route: [number, number][]) {
+export function routeLength(route: [number, number][]) {
   let len = 0;
   for (let i = 1; i < route.length; i++) {
     len += Math.abs(route[i]![0] - route[i - 1]![0]) + Math.abs(route[i]![1] - route[i - 1]![1]);
@@ -44,7 +47,7 @@ function routeLength(route: [number, number][]) {
 }
 
 // Where a walker is `d` tiles along its route, and which way it faces.
-function pointAt(route: [number, number][], d: number): { x: number; y: number; dir: Direction } {
+export function pointAt(route: [number, number][], d: number): { x: number; y: number; dir: Direction } {
   for (let i = 1; i < route.length; i++) {
     const [ax, ay] = route[i - 1]!;
     const [bx, by] = route[i]!;

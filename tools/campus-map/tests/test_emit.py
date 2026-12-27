@@ -62,11 +62,13 @@ def test_render_preview_composites_layers(tmp_path):
 
 
 
-def test_render_forest_blocks_writes_three_variants(tmp_path):
+def test_render_forest_blocks_writes_small_and_big_variants(tmp_path):
     import random
     Image.new("RGBA", (32, 64), (0, 120, 0, 255)).save(tmp_path / "tree-a.png")
     Image.new("RGBA", (32, 64), (0, 90, 0, 255)).save(tmp_path / "tree-b.png")
     names = emit.render_forest_blocks(tmp_path, random.Random(1))
-    assert names == ["forest-a", "forest-b", "forest-c"]
+    assert names == ["forest-a", "forest-b", "forest-c", "forest-big-a", "forest-big-b", "forest-big-c"]
     im = Image.open(tmp_path / "forest-a.png")
     assert im.size == (96, 96) and im.getpixel((48, 60))[3] == 255
+    big = Image.open(tmp_path / "forest-big-a.png")
+    assert big.size == (192, 192) and big.getpixel((96, 120))[3] == 255

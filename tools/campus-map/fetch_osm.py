@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Fetches the OSM features inside the GEC Bilaspur campus core and caches them in
+Fetches the OSM features on the GEC Bilaspur campus and caches them in
 osm/gec-bilaspur.osm.json. The generator reads only this file; run this script
 when the campus data on OpenStreetMap has improved.
 
@@ -13,7 +13,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 OUT = HERE / "osm" / "gec-bilaspur.osm.json"
-BBOX = "82.1280,22.1340,82.1330,22.1385"  # W,S,E,N
+BBOX = "82.1246,22.1296,82.1350,22.1398"  # W,S,E,N: the whole campus boundary plus a little
 URL = f"https://api.openstreetmap.org/api/0.6/map.json?bbox={BBOX}"
 
 
