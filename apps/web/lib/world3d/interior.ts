@@ -392,7 +392,7 @@ export function buildInterior(width: number, height: number, elements: PlacedEle
   const gap = up ? [[[up.x0, up.z0 - 2.2], [up.x1, up.z0 - 2.2], [up.x1, up.z0 + 0.4], [up.x0, up.z0 + 0.4]] as [number, number][]] : [];
   // (not over the courtyard, which takes the room's south-east corner; a beam runs along its edge)
   ceil.cap(court ? [[cx0, cz0], [cx1, cz0], [cx1, court.y], [court.x, court.y], [court.x, cz1], [cx0, cz1]] : [[cx0, cz0], [cx1, cz0], [cx1, cz1], [cx0, cz1]], gap, wallH, 3);
-  if (court) plaster.box(court.x, wallH - 0.26, court.y - 0.66, cx1, wallH, court.y - 0.34, 3);
+  if (court) plaster.bevelBox(court.x, wallH - 0.26, court.y - 0.66, cx1, wallH, court.y - 0.34, 0.01, 3); // (its underside shows)
   const ceilGeo = ceil.build();
   { // turn it to face down
     const pos = ceilGeo.attributes.position!, nor = ceilGeo.attributes.normal!, uv = ceilGeo.attributes.uv!;

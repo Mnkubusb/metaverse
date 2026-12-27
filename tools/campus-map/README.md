@@ -31,6 +31,11 @@ that aren't in the middle of the longest south wall), `HEDGED` (fenced gardens a
 (a building's own front in 3D, drawn by `apps/web/lib/world3d/looks.ts`, `facade.ts` and `fronts.ts`)
 and `SHOWS` (storeys seen from outside where only the ground floor has rooms).
 
+`INSIDE` lists the buildings that have no door of their own outside: they are entered from the
+corridor of the building they belong to (the Main Building). That building's area becomes the hall
+and corridor (`campusmap/areas.py`, `corridor` in `interiors.py`), and its office a room off it. If
+its own front has no working way in, every building keeps its outside door.
+
 ## Change what is drawn
 
 - Sign text: `campusmap/geo.py` → `ALIASES` (OSM name → short label).

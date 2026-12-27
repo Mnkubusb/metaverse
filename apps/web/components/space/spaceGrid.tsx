@@ -11,8 +11,8 @@ import { pictureLoader, waitsForPictures } from '@/lib/pictures';
 import ChatPanel from './ChatPanel';
 import AvatarPicker, { AvatarSprite } from '../avatar/AvatarPicker';
 import { EMOTES, emojiFor } from '@/lib/emotes';
-import { findPlaces, nearestPlace, roomHint } from '@/lib/places';
-import { findInteraction, Interaction, nearestScreen, ScreenSpot, screenDistance, screensIn } from '@/lib/interactions';
+import { findPlaces, nearestPlace, placedIn, roomHint } from '@/lib/places';
+import { findInteraction, Interaction, nearestScreen, ScreenSpot, screenDistance, screensIn, seatFacing, usableAt } from '@/lib/interactions';
 import WatchParty, { Rect } from './WatchParty';
 import type { Person } from './ChatPanel';
 import NoticeBoard from './NoticeBoard';
@@ -24,7 +24,7 @@ import Joystick, { useCoarsePointer } from './TouchControls';
 import { findPath } from '@/lib/pathfind';
 import { FOLLOW_STEP_MS, followStep, moveBody } from '@/lib/follow';
 import { cn } from '@/lib/utils';
-import { isCutout, loadSceneFor, webglAvailable, World3D, type ActorView, type PlacedElement, type SceneData } from '@/lib/world3d';
+import { isCutout, loadSceneFor, webglAvailable, World3D, type ActorView, type SceneData } from '@/lib/world3d';
 
 // A building interior; the outdoor map is the "main" area with the space's own dimensions.
 interface AreaDef {
@@ -597,13 +597,7 @@ const SpaceGrid = ({ id }: { id: string }) => {
     shownTargetRef.current = 0;
     try {
       if (!indoors) { world.load(scene3d); return; }
-      const nameOf = new Map((space?.areas ?? []).map((x) => [x.id, x.name]));
-      const placed: PlacedElement[] = areaElements.map((e) => ({
-        id: e.id, kind: e.element.id.replace(/^campus-/, ''), img: e.element.imageUrl,
-        x: e.x, y: e.y, w: e.element.width, h: e.element.height, layer: e.element.layer ?? 'objects',
-        label: e.to ? nameOf.get(e.to.area) : undefined,
-      }));
-      world.loadInterior(area.width, area.height, placed);
+      world.loadInterior(area.width, area.height, placedIn(areaElements, space?.areas));
       // a share that started before this room (or this renderer) was ready
       const share = shareVideoRef.current;
       if (share) world.showOnScreen(share.id, share.video);
@@ -1278,7 +1272,7 @@ const SpaceGrid = ({ id }: { id: string }) => {
         const ids = [selfId, ...othersRef.current.keys()];
         const views: ActorView[] = actorList.map((a, i) => ({
           id: ids[i]!, x: a.seat ? a.seat.x : a.rx, y: a.seat ? a.seat.y : a.ry, heading: a.heading, speed: a.speed,
-          avatar: a.avatar, seated: !!a.seat, seatFacing: indoors ? Math.PI : 0, self: !!a.self,
+          avatar: a.avatar, seated: !!a.seat, seatFacing: a.seat ? seatFacing(elementsRef.current, a.seat, indoors) : 0, self: !!a.self,
         }));
         try {
           world.frame(now, dt, { x: views[0]!.x, y: views[0]!.y }, views);
@@ -1577,10 +1571,7 @@ const SpaceGrid = ({ id }: { id: string }) => {
       }
     }
     // tapped something you can use (a bench, a board)? walk up to it and use it
-    const usable = elementsRef.current.some((e) =>
-      ['campus-notice-board', 'campus-sign-welcome', 'campus-sign-hostels', 'campus-bench', 'campus-chair', 'campus-chair-red',
-        'campus-seat-row', 'campus-bench-long', 'campus-sofa'].includes(e.element.id) &&
-      tx >= e.x && tx < e.x + e.element.width && ty >= e.y && ty < e.y + e.element.height);
+    const usable = usableAt(elementsRef.current, tx, ty);
     const exact = isWalkable(tx, ty) && !usable;
     // the middle of a forest or a building: nothing next to it to walk to, so don't search the
     // whole map to find that out

@@ -240,7 +240,7 @@ def front_door(grid, cells, at):
 def entered_inside(grid, buildings, fronts, inside):
     """building -> host for `inside` {host: [building, ...]}, of those on the map. A host needs a
     front (`fronts`) that works, or everything keeps its outside doors."""
-    ids = {f.name: f.osm_id for f in buildings if f.name}
+    ids = {f.name: f.osm_id for f in buildings if f.name and building_cells(grid, f.osm_id)}  # (one can be too small for a tile)
     return {name: host for host, names in inside.items()
             if host in ids and host in fronts and front_door(grid, building_cells(grid, ids[host]), fronts[host])
             for name in names if name in ids}

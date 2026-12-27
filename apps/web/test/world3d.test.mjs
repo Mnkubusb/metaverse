@@ -1127,6 +1127,10 @@ check("corridor: open to the sky over the courtyard, under a ceiling everywhere 
   const above = (r, x, z) => rayHits(r.group, [x, 1, z], [0, 1, 0]).length;
   assert.ok(above(plain, 20, 9) && above(plain, 5, 9));
   assert.ok(above(veranda, 20, 4) && above(veranda, 5, 9) && !above(veranda, 20.3, 9.3), "sky over the court only");
+  assert.ok(rayHits(veranda.group, [20, 1, 6.5], [0, 1, 0])[0].point.y < rayHits(plain.group, [20, 1, 6.5], [0, 1, 0])[0].point.y - 0.2, "a beam along its edge");
+  veranda.group.updateMatrixWorld(true);
+  const v = new m.THREE.Vector3();
+  veranda.group.traverse((o) => { if (!o.isMesh) return; const p = o.geometry.attributes.position; for (let i = 0; i < p.count; i++) { v.fromBufferAttribute(p, i).applyMatrix4(o.matrixWorld); assert.ok(!(v.y > 2 && v.x > 14.3 && v.x < 29 && v.z > 7.3 && v.z < 11), `something hangs in the sky at ${v.x},${v.y},${v.z}`); } });
   const stone = down(veranda.group, 5.3, 9.3).at(-1).point.y, court = down(veranda.group, 20.3, 9.3)[0].point.y;
   assert.ok(court > stone + 0.004 && court < 0.04, `${stone} ${court}`); // no flicker between the two floors, no step
 });
@@ -1162,6 +1166,25 @@ check("corridor: a pillar between you and the camera can fade, each by itself", 
     assert.equal(b.group.parent, r.group); assert.ok(rayHits(b.group, [x, 1, 9], [0, 0, -1]).length);
   }
   assert.equal(room([]).buildings.length, 0);
+});
+check("corridor: the sky over the courtyard is the time of day's, and stays outside other rooms", () => {
+  const { mats } = slowMats(), was = globalThis.location;
+  const enter = (hour, els) => {
+    globalThis.location = { search: `?hour=${hour}` };
+    const w = world({ mats, scene: new m.THREE.Scene(), hemi: new m.THREE.HemisphereLight(), unload() {}, mountShown() {}, setIndoors(on) { this.indoors = on; this.scene.background = new m.THREE.Color(0x0c0d10); this.hemi.intensity = 1.5; } });
+    w.loadInterior(30, 12, els.map(([kind, x, y, ew, eh, layer], i) => ({ id: `${i}`, kind, img: "", x, y, w: ew, h: eh, layer })));
+    return w;
+  };
+  const sum = (w) => w.scene.background.r + w.scene.background.g + w.scene.background.b, court = [["floor-court-16x4", 14, 7, 16, 4, "floor"]];
+  try {
+    const noon = enter(12, court), night = enter(22, court), closed = enter(12, []);
+    assert.ok(sum(noon) > 1.2 && noon.hemi.intensity > 2, "daylight");
+    assert.ok(sum(night) < 0.1 && night.hemi.intensity === 1.5, "night");
+    assert.ok(sum(closed) < 0.1 && closed.hemi.intensity === 1.5, "a room without one");
+    globalThis.location = { search: "?hour=22" }; noon.applyClock();
+    assert.ok(sum(noon) < 0.1 && noon.hemi.intensity === 1.5, "it gets dark while you are in there");
+    globalThis.location = { search: "?hour=12" }; closed.applyClock(); assert.ok(sum(closed) < 0.1);
+  } finally { if (was) globalThis.location = was; else delete globalThis.location; }
 });
 check("corridor: whitewashed walls are lighter than a classroom's", () => {
   const wall = (kind) => { const { mats } = slowMats(), r = m.buildInterior(30, 12, [{ id: "w", kind, img: "", x: 0, y: 0, w: 30, h: 2, layer: "wall" }], mats); const c = rayHits(r.group, [5, 1.6, 6], [0, 0, -1])[0].object.material.color; return c.r + c.g + c.b; };

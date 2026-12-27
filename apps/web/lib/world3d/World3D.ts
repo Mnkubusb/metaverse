@@ -204,10 +204,7 @@ export class World3D {
     this.world = this.room;
     this.scene.add(this.world.group);
     this.setIndoors(true);
-    if (this.room.open) { // daylight over the courtyard
-      this.scene.background = new THREE.Color(0xbcd6ea);
-      this.hemi.intensity = 2.3;
-    }
+    this.lightCourtyard();
     this.mountShown();
   }
 
@@ -317,12 +314,24 @@ export class World3D {
     return (now.getUTCHours() + now.getUTCMinutes() / 60 + 5.5) % 24;
   }
 
+  private isNight(hour: number) {
+    return Math.sin(((hour - 6) / 12) * Math.PI) < 0.04;
+  }
+
+  /** The sky over a room that is partly a courtyard, and the daylight it lets in. */
+  private lightCourtyard() {
+    if (!this.room?.open) return;
+    const night = this.isNight(this.campusHour());
+    this.scene.background = new THREE.Color(night ? 0x0a111f : 0xbcd6ea);
+    this.hemi.intensity = night ? 1.5 : 2.3;
+  }
+
   /** Outdoor light for the time of day: where the sun stands, how warm it is, and the night after it sets. */
   private applyClock() {
-    if (this.indoors) return;
+    if (this.indoors) { this.lightCourtyard(); return; }
     const hour = this.campusHour();
     const day = Math.sin(((hour - 6) / 12) * Math.PI); // 1 at noon, 0 at sunrise and sunset
-    this.night = day < 0.04;
+    this.night = this.isNight(hour);
     this.mats.setNight(this.night);
     this.grade = gradeFor(hour);
     if (this.night) {

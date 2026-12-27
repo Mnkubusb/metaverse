@@ -18,10 +18,10 @@ def rect(x0, y0, x1, y1):
     return [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]
 
 
-def build(inside=INSIDE, fronts=FRONT, skip=(), style=None):
+def build(inside=INSIDE, fronts=FRONT, skip=(), style=None, small=False):
     feats = [
         Feature(kind="building", name="Main Building", points=rect(10, 5, 24, 14), osm_id=1),
-        Feature(kind="building", name="Electrical Dept", points=rect(24, 5, 34, 11), osm_id=2, style=style),
+        Feature(kind="building", name="Electrical Dept", points=rect(24.1, 5.1, 24.3, 5.3) if small else rect(24, 5, 34, 11), osm_id=2, style=style),
         Feature(kind="building", name="Civil Dept", points=rect(34, 5, 44, 11), osm_id=3),
         Feature(kind="building", name="Canteen", points=rect(48, 5, 56, 11), osm_id=4),
         Feature(kind="road", name=None, points=[(-2, 19.5), (62, 19.5)], osm_id=50, width=3),
@@ -111,9 +111,8 @@ def test_corridor_doors_lead_in_and_back_out_to_the_same_door():
     assert {p.to for p in placed(lay, "door-out", "in-main-building")} == {("main", 8, 11)}
 
 
-def test_every_room_can_be_walked_to_from_where_people_arrive():
-    lay = build()
-    defs = rooms(lay)
+def walked(lay, defs):
+    """area -> tiles reached on foot from where people arrive, through every mat on the way."""
     size = {"main": (lay.width, lay.height)}
     seen, todo = {}, [("main", lay.spawn)]
     while todo:
@@ -125,7 +124,20 @@ def test_every_room_can_be_walked_to_from_where_people_arrive():
         assert at in got, (area, at)
         seen.setdefault(area, set()).update(got)
         todo += [(p.to[0], p.to[1:]) for p in lay.placements if p.area == area and p.to and (p.x, p.y) in got]
-    assert set(seen) == {"main", *defs}
+    return seen
+
+
+def test_every_room_can_be_walked_to_from_where_people_arrive():
+    lay = build()
+    defs = rooms(lay)
+    assert set(walked(lay, defs)) == {"main", *defs}
+
+
+def test_a_building_too_small_to_get_a_tile_gets_no_door_in_the_corridor():
+    lay = build(small=True)
+    defs = rooms(lay)
+    assert {p.to[0] for p in placed(lay, "door-in", "in-main-building")} == {"in-main-building-office", "in-civil-dept"}
+    assert "in-electrical-dept" not in defs
 
 
 def test_the_corridor_is_a_hall_and_a_veranda_along_a_courtyard():
@@ -178,7 +190,7 @@ def test_the_real_college_has_one_entrance(real):
     assert from_corridor == {"in-main-building-office", "in-electrical-dept", "in-visvesvaraya-hall", "in-mining-dept",
                              "in-mechanical-dept", "in-civil-dept", "in-electronics-dept", "in-workshop", "in-cs-it-annexe"}
     assert set(corrections.INSIDE["Main Building"]) <= {f.name for f in lay.features}
-    assert reach.unreachable_doors(lay) == []
+    assert set(walked(lay, defs)) == {"main", *defs}
 
 
 def test_every_area_people_may_have_notes_in_is_still_there(real):
