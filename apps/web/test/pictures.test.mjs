@@ -1,10 +1,13 @@
 // What the space page waits for before it shows a place (lib/pictures.ts).
 // Run: node --experimental-strip-types apps/web/test/pictures.test.mjs
 import assert from "node:assert/strict";
-import { pictureLoader, waitsForPictures } from "../lib/pictures.ts";
+import { readFileSync } from "node:fs";
+import * as pictures from "../lib/pictures.ts";
+const { pictureLoader, waitsForPictures } = pictures;
 
 let passed = 0;
-async function check(name, fn) { await fn(); passed++; console.log(`ok ${name}`); }
+let failed = 0;
+async function check(name, fn) { try { await fn(); passed++; console.log(`ok ${name}`); } catch (e) { failed++; console.log(`FAIL ${name}\n     ${String(e.message).split("\n")[0]}`); } }
 
 const state = (over) => ({ view3d: true, indoors: false, artReady: false, propsReady: false, ...over });
 
@@ -65,4 +68,32 @@ await check("a broken picture doesn't hold anyone up, and a loaded one answers a
   assert.equal(made.length, 1);
 });
 
-console.log(`${passed} checks passed`);
+await check("someone in 2D, or without WebGL, never waits for the 3D scene file", () => {
+  const at = (over) => pictures.waitsForScene({ sceneChecked: false, glOk: true, prefer3d: true, ...over });
+  assert.equal(at({}), true);
+  assert.equal(at({ prefer3d: false }), false);
+  assert.equal(at({ glOk: false }), false);
+  for (const prefer3d of [true, false]) assert.equal(at({ sceneChecked: true, prefer3d }), false);
+});
+
+await check("the backdrop is the 3D one where it can be, and the flat map when its code doesn't load", async () => {
+  const Flat = () => "flat", Deep = () => "3d";
+  assert.equal(await pictures.backdrop(false, async () => Deep, Flat), Deep);
+  assert.equal(await pictures.backdrop(false, () => Promise.reject(new Error("ChunkLoadError")), Flat), Flat);
+});
+
+await check("phones and people who ask for less motion don't download the 3D code", async () => {
+  let asked = 0;
+  assert.equal(await pictures.backdrop(true, async () => { asked++; }, "flat"), "flat");
+  assert.equal(asked, 0);
+});
+
+await check("the landing and sign-in pages use the backdrop that can't fail", () => {
+  for (const f of ["../app/page.tsx", "../components/auth/AuthShell.tsx"]) {
+    const src = readFileSync(new URL(f, import.meta.url), "utf8");
+    assert.match(src, /<Backdrop /); assert.doesNotMatch(src, /import\(.*Campus3D/);
+  }
+});
+
+console.log(`${passed} checks passed${failed ? `, ${failed} FAILED` : ""}`);
+if (failed) process.exitCode = 1;

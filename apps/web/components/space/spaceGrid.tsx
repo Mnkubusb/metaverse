@@ -7,7 +7,7 @@ import { useAuth } from '../../contexts/authContext';
 import { spaceElement } from './SpaceElement';
 import { buildWalkability } from '@/lib/collision';
 import { ChunkCache, chunkRange, frameChunks } from '@/lib/chunks';
-import { pictureLoader, waitsForPictures } from '@/lib/pictures';
+import { pictureLoader, waitsForPictures, waitsForScene } from '@/lib/pictures';
 import ChatPanel from './ChatPanel';
 import AvatarPicker, { AvatarSprite } from '../avatar/AvatarPicker';
 import { EMOTES, emojiFor } from '@/lib/emotes';
@@ -565,6 +565,7 @@ const SpaceGrid = ({ id }: { id: string }) => {
   // rooms of those maps are rebuilt in 3D from their placements
   const view3d = !!scene3d && glOk && prefer3d;
   view3dRef.current = view3d;
+  const sceneWait = waitsForScene({ sceneChecked, glOk, prefer3d });
   // the 3D view outdoors starts without the 2D map's tiles (the minimap follows), but not without the pictures it draws itself
   const waiting = waitsForPictures({ view3d, indoors, artReady: !loadingArt, propsReady });
   const canToggle3dRef = useRef(false);
@@ -631,7 +632,7 @@ const SpaceGrid = ({ id }: { id: string }) => {
 
   // Redrawn whenever the player changes area (walks into or out of a building).
   useEffect(() => {
-    if (!area || !dims || !sceneChecked) return;
+    if (!area || !dims || sceneWait) return;
     let cancelled = false;
     setLoadingArt(true);
     const urls = new Set([...areaElements.map((e) => e.element.imageUrl), ...GROUND_TILES]);
@@ -650,7 +651,7 @@ const SpaceGrid = ({ id }: { id: string }) => {
         setLoadingArt(false);
       });
     return () => { cancelled = true; };
-  }, [area, areaElements, dims, sceneChecked]);
+  }, [area, areaElements, dims, sceneWait]);
 
   const selfAvatar = selfAvatarUrl ?? DEFAULT_AVATAR;
 

@@ -2,8 +2,8 @@
 
 Welcome to **VirtuSpace**, a real-time metaverse where users can explore, interact, and collaborate in custom-built virtual spaces. Whether it's virtual classrooms, office rooms, lounges, or event halls, VirtuSpace enables meaningful digital presence through pixel-art and 3D environments and seamless multiplayer interactions.
 
-**Live:** 3D version at [metaverse-web-v2.vercel.app](https://metaverse-web-v2.vercel.app) ·
-2D version at [metaverse-web-orpin.vercel.app](https://metaverse-web-orpin.vercel.app)
+**Live:** [metaverse-web-orpin.vercel.app](https://metaverse-web-orpin.vercel.app) (3D, with **V** for the 2D map) ·
+also at [metaverse-web-v2.vercel.app](https://metaverse-web-v2.vercel.app)
 
 ---
 
@@ -176,7 +176,7 @@ on Render as one long-lived process.
 
 | Part | Host | Notes |
 |---|---|---|
-| Web app (`apps/web`) | Vercel | Next.js; two projects: `metaverse-web` (2D, deploys from `main`) and `metaverse-web-v2` (3D) |
+| Web app (`apps/web`) | Vercel | Next.js; two projects with the same app: `metaverse-web` (deploys from `main`) and `metaverse-web-v2` (deployed by hand) |
 | HTTP API (`apps/http`) | Vercel (serverless function) | Express runs as one function via `apps/http/api/index.ts` |
 | WebSocket server (`apps/ws`) | Vercel (WebSocket function) **or** Render | on Vercel it needs `REDIS_URL`, see below |
 | Database | Neon Postgres | reachable from all of them |
@@ -219,6 +219,8 @@ ALLOWED_ORIGIN=https://<your-web-app>.vercel.app   # comma-separate extra origin
 The API is then served at `https://<api-project>.vercel.app/api/v1`.
 Each API deploy runs `prisma migrate deploy` first (see `apps/http/vercel.json`), so schema changes reach
 the database with the code that needs them. Seeding stays manual: `pnpm db:seed` rebuilds spaces from the maps.
+When a map changed, seed right after the deploy (its old pictures are gone) and then redeploy the WebSocket
+server, which keeps the old layout of any space that was open.
 
 **3a. WebSocket server on Vercel.** Create a Redis database first (Vercel dashboard → Storage → Upstash
 Redis, or any Redis with a `rediss://` URL). Then New Project → import this repo → Root Directory `apps/ws`
@@ -250,8 +252,8 @@ NEXT_PUBLIC_WS_URL=wss://<ws-project>.vercel.app      # or the Render URL
 and redeploy. With `NODE_ENV=production`, the API and WebSocket server refuse to start with a
 `JWT_SECRET` shorter than 32 characters.
 
-**5. The 3D web app (v2).** The 3D version is a second Vercel project, `metaverse-web-v2`, with the same
-root directory (`apps/web`) and the same `NEXT_PUBLIC_API_URL` / `NEXT_PUBLIC_WS_URL`, so both versions
+**5. The second web project (v2).** `metaverse-web-v2` was the 3D version before it reached `main`. It has the same
+root directory (`apps/web`) and the same `NEXT_PUBLIC_API_URL` / `NEXT_PUBLIC_WS_URL`, so both sites
 share one API, WebSocket server and database. Set its Node.js version to **22.x** (the newer default fails
 the build). It isn't connected to Git; deploy it from the repo root of the branch you want live:
 

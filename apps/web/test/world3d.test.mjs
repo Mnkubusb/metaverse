@@ -13,7 +13,7 @@ const root = path.join(here, "..", "..", "..");
 const lib = path.join(here, "..", "lib");
 const outDir = mkdtempSync(path.join(tmpdir(), "world3d-test-"));
 const entry = path.join(outDir, "entry.ts"), out = path.join(outDir, "world3d.mjs");
-const PURE = ["cutouts", "plan", "mask", "flow", "sdf", "branches", "temple", "walkers", "landmarks", "water", "foliage", "stonework", "lanterns", "light", "materials", "clouds", "post", "geometry", "facade", "looks", "buildings", "vehicles", "models", "street", "lamps", "grade", "mirror", "World3D", "scene", "interior", "softShadows"];
+const PURE = ["cutouts", "plan", "mask", "flow", "sdf", "branches", "temple", "walkers", "landmarks", "water", "foliage", "stonework", "lanterns", "light", "materials", "clouds", "post", "geometry", "facade", "looks", "buildings", "vehicles", "models", "street", "lamps", "grade", "mirror", "World3D", "scene", "interior", "softShadows", "index"];
 let passed = 0, failed = 0;
 function check(name, fn) {
   try { fn(); passed++; console.log(`ok ${name}`); }
@@ -1221,7 +1221,7 @@ check("the scene: the college gate and the garden's fence and boards, and pillar
   assert.equal(hit(g, [23.9, 1.6, 12], [0, 0, 1], 2.5).length, 0, "the board is along the fence");
 });
 check("the front pages look at the college gate where it is", () => {
-  const src = readFileSync(path.join(root, "apps/web/components/campus/Campus3D.tsx"), "utf8"), pair = (name) => new RegExp(`${name}: \\[number, number\\] = \\[(\\d+), (\\d+)\\]`).exec(src).slice(1).map(Number);
+  const src = ["Campus3D", "CampusMap"].map((f) => readFileSync(path.join(root, `apps/web/components/campus/${f}.tsx`), "utf8")).join(""), pair = (name) => new RegExp(`${name}: \\[number, number\\] = \\[(\\d+), (\\d+)\\]`).exec(src).slice(1).map(Number);
   const [ox, oy] = pair("CORE_OFFSET"), [x, y] = pair("COLLEGE_GATE"), g = scene("gec-bilaspur-campus").props.find((p) => p.gate).gate;
   assert.ok(Math.abs(x + ox - (g.x0 + g.x1) / 2) <= 1 && Math.abs(y + oy - g.z) <= 3, `${x + ox},${y + oy} is not at ${JSON.stringify(g)}`);
   assert.ok(!/\[76, 96\]/.test(src + readFileSync(path.join(root, "apps/web/components/auth/AuthShell.tsx"), "utf8")));
@@ -1252,6 +1252,22 @@ check("garden fence: railing and hedge all round, with an opening at the gate an
   assert.ok(f.iron.pos.length / 9 < 14000);
   assert.ok(m.gardenFence([[0, 0], [1, 0]], [0, 0]) === null);
 });
+
+// the scene file: a stalled download must end in the 2D view, not in waiting for ever
+{
+  const real = globalThis.fetch, seen = [];
+  const answers = (body) => async (url, init) => { seen.push(init); return { ok: true, json: async () => body }; };
+  const stalls = (url, init) => new Promise((_, no) => init?.signal?.addEventListener("abort", () => no(init.signal.reason)));
+  const within = (p) => Promise.race([p, new Promise((r) => setTimeout(() => r("still waiting"), 400))]);
+  const ask = (w = 120, n = 5) => within(m.loadSceneFor("arpa-riverfront", w, 84, true, n, 50));
+  const got = {};
+  globalThis.fetch = stalls; got.stalled = await ask();
+  globalThis.fetch = async (url, init) => ({ ok: true, json: () => stalls(url, init) }); got.stalledBody = await ask();
+  globalThis.fetch = answers({ width: 120, height: 84, placements: 5 }); got.fine = await ask(); got.edited = await ask(120, 6); got.resized = await ask(121);
+  globalThis.fetch = real;
+  check("a scene file that stalls gives the 2D view", () => { assert.equal(got.stalled, null); assert.equal(got.stalledBody, null); });
+  check("a scene file that comes is used, unless the space differs from it", () => { assert.equal(got.fine?.width, 120); assert.equal(got.edited, null); assert.equal(got.resized, null); assert.ok(seen.every((i) => i?.signal)); });
+}
 
 console.log(`${passed} checks passed${failed ? `, ${failed} FAILED` : ""}`);
 if (failed) process.exitCode = 1;

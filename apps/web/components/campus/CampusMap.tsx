@@ -7,6 +7,9 @@ const MAP_URL = '/campus/overview.png';
 const MAP_W = 176;
 const MAP_H = 171;
 
+/** The college gate on the public road, which the sign-in pages look at. */
+export const COLLEGE_GATE: [number, number] = [84, 114];
+
 // Avatar sheets: 5x5 grid of 80px frames, 6 frames per direction (same layout spaceGrid.tsx draws).
 const SHEET_COLS = 5;
 const DIR_BASE = { down: 0, right: 6, left: 12, up: 18 } as const;

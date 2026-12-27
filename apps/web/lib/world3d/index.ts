@@ -18,12 +18,13 @@ const SCENES: { id: string; w: number; h: number }[] = [
  * The 3D scene for a space built from one of the generated maps, or null (the 2D view is used).
  * `outdoorElements` is how many elements the space has outdoors: if it differs from the map's,
  * the space was edited and the scene would show things that aren't there (or hide ones that are).
+ * A download that takes longer than `timeoutMs` counts as no scene.
  */
-export async function loadSceneFor(mapId: string | null | undefined, width: number, height: number, generated: boolean, outdoorElements?: number): Promise<SceneData | null> {
+export async function loadSceneFor(mapId: string | null | undefined, width: number, height: number, generated: boolean, outdoorElements?: number, timeoutMs = 20_000): Promise<SceneData | null> {
   const known = SCENES.find((s) => s.id === mapId) ?? (generated ? SCENES.find((s) => s.w === width && s.h === height) : undefined);
   if (!known) return null;
   try {
-    const res = await fetch(`/campus/scenes/${known.id}.json`);
+    const res = await fetch(`/campus/scenes/${known.id}.json`, { signal: AbortSignal.timeout(timeoutMs) });
     if (!res.ok) return null;
     const data = (await res.json()) as SceneData;
     if (data.width !== width || data.height !== height) return null;

@@ -1,15 +1,12 @@
 "use client";
 import { useEffect, useRef, useState } from 'react';
-import CampusMap, { WALKERS, pointAt, routeLength } from './CampusMap';
+import CampusMap, { COLLEGE_GATE, WALKERS, pointAt, routeLength } from './CampusMap';
 import { webglAvailable, World3D, type ActorView, type SceneData } from '@/lib/world3d';
 
 // Tour, focus and walker routes are in tiles of the academic core (the flat overview's map,
 // CampusMap); the 3D scene is the whole campus, where the core's tile (0, 0) is CORE_OFFSET.
 // Keep equal to core_offset() in tools/campus-map/generate.py.
 export const CORE_OFFSET: [number, number] = [117, 48];
-
-/** The college gate on the public road, which the sign-in pages look at. */
-export const COLLEGE_GATE: [number, number] = [84, 114];
 
 // The landing hero's tour: the Main Building's entrance, up past the academic quadrangles, across to the hostels and back.
 const TOUR: [number, number][] = [[76, 98], [71, 84], [58, 70], [70, 58], [88, 62], [98, 82], [88, 100]];

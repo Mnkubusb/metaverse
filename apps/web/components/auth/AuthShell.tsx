@@ -2,19 +2,13 @@
 import React, { useState } from 'react';
 import Link from 'next/link';
 import { Eye, EyeOff } from 'lucide-react';
-import dynamic from 'next/dynamic';
-
-// the 3D backdrop (and three.js with it) loads after the page itself
-const Campus3D = dynamic(() => import('@/components/campus/Campus3D'), {
-  ssr: false,
-  loading: () => <div aria-hidden className="absolute inset-0 bg-[#9fc3dc]" />,
-});
+import Backdrop from '@/components/campus/Backdrop';
 
 export default function AuthShell({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <div className="font-body grid min-h-svh bg-plate text-asphalt md:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
       <div className="relative h-44 overflow-hidden md:h-auto">
-        <Campus3D mode="gate" />
+        <Backdrop mode="gate" />
         <Link
           href="/"
           className="sign-plate absolute left-4 top-4 px-6 py-2 font-pixel text-xl leading-none focus-visible:outline-3 focus-visible:outline-offset-4 focus-visible:outline-plate sm:left-8 sm:top-6"
