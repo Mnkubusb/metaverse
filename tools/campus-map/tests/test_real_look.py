@@ -226,8 +226,7 @@ def test_the_real_gate_is_on_the_college_road_by_the_highway_side(campus):
     x, y = geo.Projector().to_tile(*corrections.GATE)
     g = campus.gate
     assert g["x0"] - 2 <= x <= g["x1"] + 2 and abs(g["z"] - y) <= 2
-    main = next(d for d in campus.doors if d[0] == "Main Building")
-    assert g["z"] > main[2] + 15  # well south of the building
+    assert g["z"] > campus.fronts["Main Building"][1] + 15  # well south of the building
     assert g["left"] and g["right"] and sum(p.key == "gate-pillar" for p in campus.placements) == 2
     seen = reach.reachable(campus)
     assert {(round(x), round(y) + d) for d in (-6, 6)} & seen

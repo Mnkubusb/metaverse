@@ -128,8 +128,15 @@ GATE_BOARD = "शासकीय इंजीनियरिंग महाव�
 # Doors that aren't in the middle of the longest south wall: (lat, lon) of the real one.
 DOORS = {"CS/IT Block": (22.136666, 82.128874)}  # under the porch in the middle
 
-# Ways in through a west wall, besides the door every building has in a south wall.
+# Ways in through a west wall, besides the door in a south wall (which INSIDE does away with).
 FRONTS = {"Main Building": (22.136165, 82.13007)}  # the glass front at the corner by the garden
+
+# The academic block has that one entrance: these joined buildings are entered from the corridor
+# behind it, by doors in this order. (Boards and arrows to Electrical, Visvesvaraya Hall, Mechanical,
+# Civil and the Workshop are seen along it; the rest are joined to it.) The CS/IT Block, the canteen
+# and the hostels stand apart and keep their own doors.
+INSIDE = {"Main Building": ["Electrical Dept", "Visvesvaraya Hall", "Mining Dept", "Mechanical Dept", "Civil Dept",
+                            "Electronics Dept", "Workshop", "CS/IT Annexe"]}
 
 # Fenced and hedged gardens, with the (lat, lon) of their gate.
 HEDGED = {"Shubhash Garden": (22.136154, 82.13002)}  # across the road from the main entrance

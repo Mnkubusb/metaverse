@@ -79,7 +79,8 @@ def build_campus():
     features = geo.load_features(osm, proj, json.loads(EXTRA.read_text()), geo.TRACED)
     tiles = lambda places: {name: proj.to_tile(*at) for name, at in places.items()}  # noqa: E731
     lay = layout.build(features, proj.width, proj.height, random.Random(42), gate=proj.to_tile(*corrections.GATE),
-                       doors=tiles(corrections.DOORS), fronts=tiles(corrections.FRONTS), hedged=tiles(corrections.HEDGED))
+                       doors=tiles(corrections.DOORS), fronts=tiles(corrections.FRONTS), hedged=tiles(corrections.HEDGED),
+                       inside=corrections.INSIDE)
     rooms = areas.RoomBuilder(lay)
     return MAP_ID, MAP_NAME, THUMB, lay, rooms, rooms.build()
 

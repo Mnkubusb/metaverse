@@ -38,7 +38,7 @@ export function lettering(text: string, w: number, h: number, at: [number, numbe
 let emblem: THREE.CanvasTexture | null = null;
 export const releaseEmblem = () => emblem?.dispose();
 /** The college's emblem in red line on white: a gear, and in it a pen over a set square. */
-function emblemTexture() {
+export function emblemTexture() {
   if (emblem) return emblem;
   const c = document.createElement('canvas'), n = 256;
   c.width = c.height = n;

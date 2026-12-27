@@ -1,7 +1,10 @@
 import * as THREE from 'three';
+import type { BuiltBuilding } from './buildings';
+import { emblemTexture } from './fronts';
 import { MeshBuilder, hash2 } from './geometry';
 import { Materials } from './materials';
 import type { BuiltWorld } from './scene';
+import { signTexture } from './signs';
 import type { PlacedElement } from './types';
 
 const ROW = 1.2;          // a tile row of wall art is this tall on the wall
@@ -12,17 +15,21 @@ export interface BuiltInterior extends BuiltWorld {
   screens: Map<string, THREE.Vector3[]>;
   /** corners of every computer monitor's picture: a shared screen shows on all of them too */
   monitors: THREE.Vector3[][];
+  /** part of it is a courtyard, under the sky */
+  open: boolean;
 }
 
 const FLOORS: Record<string, { colour: string; grout: string; gloss: number } | { tex: string; tint: number }> = {
   tile: { colour: '#ddd8cb', grout: '#b9b3a4', gloss: 0.32 },
   'tile-blue': { colour: '#c9d9e6', grout: '#a7bccb', gloss: 0.3 },
   concrete: { tex: 'concrete', tint: 0xb9b7b0 },
+  stone: { colour: '#747b7d', grout: '#5a6063', gloss: 0.38 },
+  court: { colour: '#b9b4a4', grout: '#8d8878', gloss: 0.95 },
   wood: { tex: 'wood', tint: 0xf2c896 },
   carpet: { tex: 'plaster2', tint: 0x7c3038 },
   cinema: { tex: 'plaster2', tint: 0x4a1f27 },
 };
-const WALL_TINT: Record<string, number> = { blue: 0xd3e2ee, pink: 0xf1d9d6, grey: 0xd2d3d4 };
+const WALL_TINT: Record<string, number> = { blue: 0xd3e2ee, pink: 0xf1d9d6, grey: 0xd2d3d4, white: 0xfffae6 };
 
 const tileTextures = new Map<string, THREE.CanvasTexture>();
 /** Frees the GPU copies of the floor-tile textures (they upload again when next drawn). */
@@ -113,10 +120,16 @@ export function buildInterior(width: number, height: number, elements: PlacedEle
   const tallest = Math.max(0, ...elements.filter((e) => e.layer === 'topObjects' && e.y + e.h > wallZ).map((e) => 0.45 + e.h * 0.62 + 0.35));
   const wallH = Math.max(WALL_H, tallest);
   const wallTint = WALL_TINT[back?.kind.split('-')[3] ?? ''] ?? 0xece3cf;
-  const dadoTint = new THREE.Color(wallTint).multiplyScalar(0.72).getHex();
+  const whitewashed = !!back?.kind.startsWith('in-wall-back-white');
+  const dadoTint = whitewashed ? 0xffffff : new THREE.Color(wallTint).multiplyScalar(0.72).getHex();
+  const court = elements.find((e) => e.kind.startsWith('floor-court')) ?? null;
+  const maroon = new MeshBuilder(), fronds = new MeshBuilder(), teal = new MeshBuilder(), cream = new MeshBuilder(), plaster = new MeshBuilder();
+  const maroonPaint = mats.surface('plaster', { tint: 0xc4494e, roughness: 0.8, normalScale: 0.5 }), limewash = mats.surface('plaster', { tint: 0xf0d9cc, roughness: 0.9, normalScale: 0.5 });
+  const pillars: BuiltBuilding[] = [];
   const leaves: [number, number, number][] = [];
   const tallThings = new MeshBuilder(); // shelves and cupboards: unseen copies the camera treats as walls
   // staircases: the tiles that lead up, and the ones that lead down, each as one block
+  const leadsTo = (x: number) => elements.find((e) => e.kind === 'door-in' && e.x === x && e.y === wallZ)?.label;
   const block = (kind: string) => {
     const tiles = elements.filter((e) => e.kind === kind);
     return tiles.length ? { x0: Math.min(...tiles.map((t) => t.x)), x1: Math.max(...tiles.map((t) => t.x + 1)), z0: Math.min(...tiles.map((t) => t.y)), z1: Math.max(...tiles.map((t) => t.y + 1)) } : null;
@@ -134,7 +147,7 @@ export function buildInterior(width: number, height: number, elements: PlacedEle
       const fb = new MeshBuilder();
       const well = down && down.x0 >= e.x && down.x1 <= e.x + e.w && down.z0 >= e.y && down.z1 <= e.y + e.h ? down : null;
       fb.cap([[e.x, e.y], [e.x + e.w, e.y], [e.x + e.w, e.y + e.h], [e.x, e.y + e.h]],
-        well ? [[[well.x0, well.z0], [well.x1, well.z0], [well.x1, well.z1], [well.x0, well.z1]]] : [], 0, 'tex' in spec ? 3 : 2);
+        well ? [[[well.x0, well.z0], [well.x1, well.z0], [well.x1, well.z1], [well.x0, well.z1]]] : [], e === court ? 0.015 : 0, 'tex' in spec ? 3 : 2);
       const geo = fb.build();
       let m: THREE.Material;
       if ('tex' in spec) m = mats.surface(spec.tex, { tint: spec.tint, roughness: spec.tex === 'wood' ? 0.45 : 1 });
@@ -145,13 +158,15 @@ export function buildInterior(width: number, height: number, elements: PlacedEle
       mesh(geo, m, false);
     } else if (k === 'stairs-up' || k === 'stairs-down') {
       // built as real flights below
+    } else if (k.startsWith('corridor-line')) {
+      cream.box(x0, 0, e.y + 0.46, x1, 0.008, e.y + 0.54);
     } else if (e.layer === 'floor') {
       decal(e.img, e, k === 'floor-stage' ? 0.016 : 0.012);
     } else if (k.startsWith('in-wall-back')) {
       wallOf(wallBuilders, wallTint).box(x0, 0.95, e.y + e.h - 0.3, x1, wallH, e.y + e.h, 3);
       wallOf(dado, dadoTint).box(x0, 0, e.y + e.h - 0.3, x1, 0.95, e.y + e.h + 0.012, 3);
       skirting.box(x0, 0, e.y + e.h, x1, 0.1, e.y + e.h + 0.03);
-      woodDark.box(x0, 0.95, e.y + e.h, x1, 1.0, e.y + e.h + 0.03);
+      if (!whitewashed) woodDark.box(x0, 0.95, e.y + e.h, x1, 1.0, e.y + e.h + 0.03);
     } else if (k.startsWith('in-wall-side')) {
       const left = e.x < width / 2;
       const a = left ? x1 - 0.3 : x0, b = left ? x1 : x0 + 0.3;
@@ -166,7 +181,38 @@ export function buildInterior(width: number, height: number, elements: PlacedEle
       const base = onWall ? 0 : 0.45;
       const yOf = (row: number) => base + ((onWall ? wallZ : e.y + e.h) - row) * scale;
       const z = wallZ + 0.03;
-      if (k === 'window-in') {
+      const door = k === 'room-door' || k.startsWith('sign-') ? leadsTo(k === 'room-door' ? e.x : e.x + Math.floor((e.w - 2) / 2)) : undefined;
+      if (k === 'room-door') {
+        const top = 1.5;
+        woodDark.box(x0 + 0.32, 0, wallZ, x1 - 0.32, top, wallZ + 0.05);
+        for (const [a, b] of [[x0 + 0.38, cx - 0.01], [cx + 0.01, x1 - 0.38]] as const) {
+          wood.box(a, 0.02, wallZ + 0.03, b, top - 0.06, wallZ + 0.07, 1.5);
+          for (const [y0, y1] of [[0.12, 0.62], [0.78, 1.32]] as const) wood.bevelBox(a + 0.08, y0, wallZ + 0.05, b - 0.08, y1, wallZ + 0.095, 0.02, 1.5);
+        }
+        for (const s of [-1, 1]) steel.box(cx + s * 0.05 - 0.012, 0.64, wallZ + 0.07, cx + s * 0.05 + 0.012, 0.78, wallZ + 0.11);
+        if (door) {
+          const w = Math.min(2.9, Math.max(1.5, door.length * 0.15 + 0.4)), h = 0.36;
+          const board = mesh(new THREE.PlaneGeometry(w, h), mats.sign(signTexture(door.toUpperCase(), w / h, '#2c3488')), false);
+          board.position.set(cx, 1.8, wallZ + 0.07);
+          metal.box(cx - w / 2 - 0.02, 1.6, wallZ, cx + w / 2 + 0.02, 2, wallZ + 0.06);
+        }
+      } else if (k.startsWith('sign-') && door) {
+        // the door has its own board
+      } else if (k === 'emblem-wall') {
+        plaster.box(x0 + 0.15, 0.55, wallZ, x1 - 0.15, 2.4, wallZ + 0.04, 3);
+        maroon.box(x0 + 0.25, 0.64, wallZ + 0.03, x1 - 0.25, 2.31, wallZ + 0.045);
+        plaster.box(x0 + 0.28, 0.67, wallZ + 0.03, x1 - 0.28, 2.28, wallZ + 0.055, 3);
+        const badge = mesh(new THREE.PlaneGeometry(1.52, 1.52), mats.sign(emblemTexture()), false);
+        badge.position.set(cx, 1.475, wallZ + 0.062);
+      } else if (k === 'jali') {
+        sky.box(x0 + 0.1, 0.5, wallZ, x1 - 0.1, 2.3, wallZ + 0.01);
+        for (const [a, b, y0, y1] of [[x0 + 0.04, x0 + 0.14, 0.44, 2.36], [x1 - 0.14, x1 - 0.04, 0.44, 2.36], [cx - 0.05, cx + 0.05, 0.5, 2.3], [x0 + 0.04, x1 - 0.04, 0.44, 0.54], [x0 + 0.04, x1 - 0.04, 2.26, 2.36]] as const) white.box(a, y0, wallZ, b, y1, wallZ + 0.08);
+        lattice(white, x0 + 0.14, x1 - 0.14, 0.54, 2.26, wallZ + 0.05, 0.24, 0.045);
+      } else if (k === 'extinguisher') {
+        cylinder(red, cx, 0.75, wallZ + 0.1, 0.08, 0.4, 10);
+        dark.box(cx - 0.03, 1.16, wallZ + 0.06, cx + 0.03, 1.24, wallZ + 0.14);
+        dark.box(cx + 0.02, 1.0, wallZ + 0.08, cx + 0.12, 1.2, wallZ + 0.11);
+      } else if (k === 'window-in') {
         const y0 = yOf(e.y + e.h) + 0.5, y1 = yOf(e.y) - 0.25;
         white.box(x0 + 0.06, y0 - 0.05, wallZ, x1 - 0.06, y1 + 0.05, wallZ + 0.04);
         sky.box(x0 + 0.12, y0, wallZ + 0.03, x1 - 0.12, y1, wallZ + 0.045);
@@ -182,6 +228,32 @@ export function buildInterior(width: number, height: number, elements: PlacedEle
         const lit = /sconce|exit-sign|shop-|departure/.test(k) ? 0.5 : 0;
         picture(e.img, x0, x1, yOf(e.y + e.h), yOf(e.y), z, lit);
       }
+    } else if (k === 'pillar-red') {
+      // each by itself, so that one standing before the player can turn see-through
+      const shaft = new MeshBuilder(), foot = new MeshBuilder(), pillar = new THREE.Group();
+      shaft.box(cx - 0.19, 0.12, zc - 0.19, cx + 0.19, wallH, zc + 0.19, 3);
+      foot.box(cx - 0.21, 0, zc - 0.21, cx + 0.21, 0.14, zc + 0.21, 3);
+      pillar.add(mesh(shaft.build(), maroonPaint), mesh(foot.build(), limewash));
+      group.add(pillar);
+      pillars.push({ group: pillar, box: new THREE.Box3().setFromObject(pillar) });
+    } else if (k === 'palm-pot') {
+      cylinder(teal, cx, 0, zc, 0.19, 0.36, 12);
+      palm(fronds, cx, 0.34, zc);
+    } else if (k === 'model-case') {
+      wood.box(x0 + 0.1, 0, zc - 0.36, x1 - 0.1, 0.5, zc + 0.36, 1.5);
+      green.box(x0 + 0.14, 0.5, zc - 0.32, x1 - 0.14, 0.52, zc + 0.32);
+      for (const [a, b, c, d2] of [[0.3, 0.5, -0.24, 0.2], [0.5, 0.95, -0.24, -0.12], [0.78, 0.95, -0.12, 0.2], [1.05, 1.2, -0.2, 0.24], [1.2, 1.6, 0.1, 0.24]] as const) white.box(x0 + a, 0.52, zc + c, x0 + b, 0.61, zc + d2);
+      for (const gx of [x0 + 0.12, x1 - 0.14]) for (const gz of [zc - 0.34, zc + 0.32]) woodDark.box(gx, 0.5, gz, gx + 0.02, 0.82, gz + 0.02);
+      for (const gz of [zc - 0.34, zc + 0.32]) woodDark.box(x0 + 0.12, 0.8, gz, x1 - 0.12, 0.82, gz + 0.02);
+      for (const gx of [x0 + 0.12, x1 - 0.14]) woodDark.box(gx, 0.8, zc - 0.34, gx + 0.02, 0.82, zc + 0.34);
+    } else if (k === 'steel-bench') {
+      for (let i = 0; i < 3; i++) {
+        const a = x0 + 0.08 + i * 0.62;
+        steel.box(a, 0.28, zc - 0.24, a + 0.58, 0.31, zc + 0.24);
+        steel.box(a, 0.36, zc - 0.28, a + 0.58, 0.74, zc - 0.25); // (backs to the wall)
+      }
+      for (const lx of [x0 + 0.2, x1 - 0.26]) { metal.box(lx, 0, zc - 0.22, lx + 0.05, 0.28, zc - 0.17); metal.box(lx, 0, zc + 0.16, lx + 0.05, 0.28, zc + 0.21); }
+      metal.box(x0 + 0.1, 0.23, zc - 0.03, x1 - 0.1, 0.28, zc + 0.03);
     } else if (k === 'bench-long') {
       // a classroom bench: a seat with its writing desk in front (towards the board)
       wood.box(x0 + 0.08, 0.26, zc - 0.14, x1 - 0.08, 0.3, zc + 0.16, 1.5);
@@ -318,7 +390,9 @@ export function buildInterior(width: number, height: number, elements: PlacedEle
   const cx0 = 0.7, cx1 = width - 0.7, cz0 = wallZ - 0.3, cz1 = height - 0.15;
   const ceil = new MeshBuilder();
   const gap = up ? [[[up.x0, up.z0 - 2.2], [up.x1, up.z0 - 2.2], [up.x1, up.z0 + 0.4], [up.x0, up.z0 + 0.4]] as [number, number][]] : [];
-  ceil.cap([[cx0, cz0], [cx1, cz0], [cx1, cz1], [cx0, cz1]], gap, wallH, 3);
+  // (not over the courtyard, which takes the room's south-east corner; a beam runs along its edge)
+  ceil.cap(court ? [[cx0, cz0], [cx1, cz0], [cx1, court.y], [court.x, court.y], [court.x, cz1], [cx0, cz1]] : [[cx0, cz0], [cx1, cz0], [cx1, cz1], [cx0, cz1]], gap, wallH, 3);
+  if (court) plaster.box(court.x, wallH - 0.26, court.y - 0.66, cx1, wallH, court.y - 0.34, 3);
   const ceilGeo = ceil.build();
   { // turn it to face down
     const pos = ceilGeo.attributes.position!, nor = ceilGeo.attributes.normal!, uv = ceilGeo.attributes.uv!;
@@ -341,6 +415,7 @@ export function buildInterior(width: number, height: number, elements: PlacedEle
   for (let z = cz0 + 2.2; z < cz1 - 1; z += 4.5) {
     for (let x = cx0 + 2.5, n = 0; x < cx1 - 1.5; x += 3, n++) {
       if (up && x > up.x0 - 0.5 && z > up.z0 - 2.6 && z < up.z1 + 0.5) continue;
+      if (court && x > court.x - 0.8 && z > court.y - 0.8) continue;
       if (n % 2 === 0) {
         tubes.box(x - 0.6, wallH - 0.07, z - 0.04, x + 0.6, wallH - 0.01, z + 0.04);
       } else if (!tall) {
@@ -388,6 +463,11 @@ export function buildInterior(width: number, height: number, elements: PlacedEle
   solid(green, mats.plain(0x3f7a5a, { roughness: 0.6, metalness: 0.3 }));
   solid(bedGreen, mats.plain(0x5f9a6a, { roughness: 0.95 }));
   solid(linen, mats.plain(0xe9e4d8, { roughness: 1 }));
+  solid(maroon, maroonPaint);
+  solid(plaster, limewash);
+  solid(teal, mats.plain(0x3f918b, { roughness: 0.6 }));
+  solid(cream, mats.plain(0xdcd3ba, { roughness: 0.8 }), false);
+  solid(fronds, mats.plain(0x4c8a45, { roughness: 0.75, side: THREE.DoubleSide }));
   solid(terracotta, mats.plain(0xb5613e, { roughness: 0.9 }));
   solid(sky, mats.plain(0xbfe0ff, { roughness: 0.2, emissive: 0xcfe8ff, emissiveIntensity: 0.9 }), false);
   solid(screenGlow, mats.plain(0x0b1220, { roughness: 0.25, emissive: 0x2b4f8a, emissiveIntensity: 0.35 }), false);
@@ -406,7 +486,7 @@ export function buildInterior(width: number, height: number, elements: PlacedEle
   }
 
   return {
-    group, buildings: [], blockers, screens, monitors,
+    group, buildings: pillars, blockers, screens, monitors, open: !!court,
     update(time: number) {
       for (const [i, rotor] of fanParts.entries()) rotor.rotation.y = time / 1000 * 7 + i; // ceiling fans turning
     },
@@ -414,6 +494,36 @@ export function buildInterior(width: number, height: number, elements: PlacedEle
       disposables.forEach((d) => d.dispose());
     },
   };
+}
+
+/** Diagonal bars both ways across a window, `step` apart. */
+function lattice(b: MeshBuilder, x0: number, x1: number, y0: number, y1: number, z: number, step: number, thick: number) {
+  const h = y1 - y0, v = (x: number, y: number) => new THREE.Vector3(x, y, z), t = thick * 0.7;
+  for (let s = x0 - h + step / 2; s < x1; s += step) {
+    const a = Math.max(x0 + t, s), c = Math.min(x1 - t, s + h); // the run of x in which this bar is inside
+    if (c <= a) continue;
+    const ya = y0 + a - s, yc = y0 + c - s;
+    b.quad(v(a + t, ya), v(c + t, yc), v(c - t, yc), v(a - t, ya), [0, 0, 1, 1]);
+    b.quad(v(a - t, y0 + y1 - ya), v(c - t, y0 + y1 - yc), v(c + t, y0 + y1 - yc), v(a + t, y0 + y1 - ya), [0, 0, 1, 1]);
+  }
+}
+
+/** An areca palm: long fronds rising out of the pot and bending over, each a row of narrow leaflets. */
+function palm(b: MeshBuilder, cx: number, y: number, cz: number) {
+  for (let i = 0; i < 9; i++) {
+    const r = hash2(Math.round(cx * 7) + i, Math.round(cz * 13)), turn = (i / 9) * Math.PI * 2 + r, reach = 0.34 + r * 0.22, tall = 0.95 - (i % 3) * 0.16 + r * 0.15;
+    const dx = Math.cos(turn), dz = Math.sin(turn);
+    const at = (t: number, side: number, drop = 0) => new THREE.Vector3(cx + dx * reach * t * t - dz * side, y + tall * Math.sin(t * 2.1) - drop, cz + dz * reach * t * t + dx * side);
+    for (let k = 0; k < 6; k++) {
+      const t0 = k / 6, t1 = t0 + 0.17;
+      b.quad(at(t0, -0.008), at(t0, 0.008), at(t1, 0.008), at(t1, -0.008), [0, 0, 1, 1]);
+      if (k < 2) continue;
+      for (const s of [-1, 1]) for (const o of [0, 0.08]) {
+        const w = 0.2 * (1.15 - t0);
+        b.tri(at(t0 + o, 0), at(t0 + o + 0.05, 0), at(Math.min(1, t0 + o + 0.14), s * w, 0.05));
+      }
+    }
+  }
 }
 
 function cylinder(b: MeshBuilder, cx: number, y: number, cz: number, r: number, h: number, segs: number) {

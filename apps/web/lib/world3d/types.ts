@@ -58,4 +58,5 @@ export interface PlacedElement {
   w: number;
   h: number;
   layer: string;
+  label?: string;    // doors: the name of the place they lead to
 }

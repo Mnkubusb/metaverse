@@ -13,7 +13,7 @@ const root = path.join(here, "..", "..", "..");
 const lib = path.join(here, "..", "lib");
 const outDir = mkdtempSync(path.join(tmpdir(), "world3d-test-"));
 const entry = path.join(outDir, "entry.ts"), out = path.join(outDir, "world3d.mjs");
-const PURE = ["cutouts", "plan", "mask", "flow", "sdf", "branches", "temple", "walkers", "landmarks", "water", "foliage", "stonework", "lanterns", "light", "materials", "clouds", "post", "geometry", "facade", "looks", "buildings", "vehicles", "models", "street", "lamps", "grade", "mirror", "World3D", "scene", "softShadows"];
+const PURE = ["cutouts", "plan", "mask", "flow", "sdf", "branches", "temple", "walkers", "landmarks", "water", "foliage", "stonework", "lanterns", "light", "materials", "clouds", "post", "geometry", "facade", "looks", "buildings", "vehicles", "models", "street", "lamps", "grade", "mirror", "World3D", "scene", "interior", "softShadows"];
 let passed = 0, failed = 0;
 function check(name, fn) {
   try { fn(); passed++; console.log(`ok ${name}`); }
@@ -1115,6 +1115,64 @@ check("passers-by: they know the college gate's walls and open leaves", () => {
     const free = road(p); assert.ok(taken(on(free)), "the case tests nothing");
     const s = { ...road(p), props: [prop] }; assert.ok(on(s).length && !taken(on(s)));
   }
+});
+// ------------------------------------------------------------------ the corridor inside
+globalThis.document.createElementNS ??= () => ({ addEventListener() {}, removeEventListener() {} });
+const room = (els, w = 30, h = 12) => { const { mats } = slowMats(); return m.buildInterior(w, h, [["floor-stone-30x12", 0, 0, 30, 12, "floor"], ["in-wall-back-30x2", 0, 0, 30, 2, "wall"], ...els].map(([kind, x, y, ew, eh, layer, label], i) => ({ id: `${i}`, kind, img: `/campus/${kind}.png`, x, y, w: ew, h: eh, layer, ...(label ? { label } : {}) })), mats); };
+const down = (g, x, z, from = 6) => rayHits(g, [x, from, z], [0, -1, 0]);
+const pictured = (r) => { const out = []; r.group.traverse((o) => { if (o.isMesh && o.geometry.type === "PlaneGeometry") out.push(o); }); return out; };
+check("corridor: open to the sky over the courtyard, under a ceiling everywhere else", () => {
+  const plain = room([]), veranda = room([["floor-court-16x4", 14, 7, 16, 4, "floor"]]);
+  assert.ok(!plain.open && veranda.open);
+  const above = (r, x, z) => rayHits(r.group, [x, 1, z], [0, 1, 0]).length;
+  assert.ok(above(plain, 20, 9) && above(plain, 5, 9));
+  assert.ok(above(veranda, 20, 4) && above(veranda, 5, 9) && !above(veranda, 20.3, 9.3), "sky over the court only");
+  const stone = down(veranda.group, 5.3, 9.3).at(-1).point.y, court = down(veranda.group, 20.3, 9.3)[0].point.y;
+  assert.ok(court > stone + 0.004 && court < 0.04, `${stone} ${court}`); // no flicker between the two floors, no step
+});
+check("corridor: each door is a door, with the name of where it leads on its board", () => {
+  const els = (label) => [["room-door", 15, 0, 2, 2, "topObjects"], ["sign-civil-dept", 15, 0, 3, 1, "topObjects"], ["door-in", 15, 2, 1, 1, "floor", label], ["door-in", 16, 2, 1, 1, "floor", label]];
+  const r = room(els("Civil Dept"));
+  const face = rayHits(r.group, [16.2, 0.7, 5], [0, 0, -1])[0];
+  assert.ok(face && face.point.z > 2 && face.point.z < 2.2, "a door on the wall");
+  const boards = pictured(r).filter((o) => o.position.y > 1.5);
+  assert.equal(boards.length, 1, "one board: its picture from the 2D map isn't hung as well");
+  assert.ok(Math.abs(boards[0].position.x - 16) < 0.01 && boards[0].position.y < 2.4);
+  assert.ok(boards[0].material.map && boards[0].material.map !== room(els("Mining Dept")).group.children.find((o) => o.position.y > 1.5 && o.geometry.type === "PlaneGeometry").material.map);
+  assert.equal(pictured(room(els())).filter((o) => o.position.y > 1.5).length, 1, "a map that doesn't say where it leads keeps the picture");
+});
+check("corridor: its furniture is modelled, not cut out, and pillars stay on their own tile", () => {
+  for (const [kind, w, h, layer] of [["pillar-red", 1, 2, "objects"], ["palm-pot", 1, 2, "objects"], ["model-case", 2, 1, "objects"], ["steel-bench", 2, 1, "objects"], ["extinguisher", 1, 1, "topObjects"], ["jali", 2, 2, "topObjects"], ["corridor-line-20x1", 20, 1, "floor"]]) {
+    const y = layer === "topObjects" ? 0 : 5, r = room([[kind, 5, y, w, h, layer]]);
+    assert.equal(pictured(r).length, 0, kind);
+    const bare = room([]), count = (q) => { let n = 0; q.group.traverse((o) => { if (o.isMesh) n += o.geometry.attributes.position.count; }); return n; };
+    assert.ok(count(r) > count(bare), kind);
+  }
+  assert.equal(pictured(room([["emblem-wall", 5, 0, 3, 2, "topObjects"]])).length, 1);
+  const r = room([["pillar-red", 5, 5, 1, 2, "objects"]]);
+  assert.ok(rayHits(r.group, [5.5, 1, 9], [0, 0, -1])[0].point.z > 6 && rayHits(r.group, [5.5, 1, 9], [0, 0, -1])[0].point.z <= 7);
+  assert.ok(rayHits(r.group, [5.5, 2.4, 9], [0, 0, -1])[0].point.z > 6, "up to the ceiling");
+  for (const x of [4.95, 6.05]) assert.ok(rayHits(r.group, [x, 1, 9], [0, 0, -1])[0].point.z < 3);
+});
+check("corridor: a pillar between you and the camera can fade, each by itself", () => {
+  const r = room([["pillar-red", 5, 5, 1, 2, "objects"], ["pillar-red", 10, 5, 1, 2, "objects"]]);
+  assert.equal(r.buildings.length, 2);
+  for (const [i, x] of [[0, 5.5], [1, 10.5]]) {
+    const b = r.buildings[i]; assert.ok(b.box.containsPoint(new m.THREE.Vector3(x, 1, 6.5)) && b.box.max.x - b.box.min.x < 0.6);
+    assert.equal(b.group.parent, r.group); assert.ok(rayHits(b.group, [x, 1, 9], [0, 0, -1]).length);
+  }
+  assert.equal(room([]).buildings.length, 0);
+});
+check("corridor: whitewashed walls are lighter than a classroom's", () => {
+  const wall = (kind) => { const { mats } = slowMats(), r = m.buildInterior(30, 12, [{ id: "w", kind, img: "", x: 0, y: 0, w: 30, h: 2, layer: "wall" }], mats); const c = rayHits(r.group, [5, 1.6, 6], [0, 0, -1])[0].object.material.color; return c.r + c.g + c.b; };
+  assert.ok(wall("in-wall-back-white-30x2") > wall("in-wall-back-30x2") * 1.1);
+});
+check("corridor: the real one builds, every kind of thing in it has a model", () => {
+  const map = maps.get("gec-bilaspur-campus"), a = map.map.areas.find((q) => q.id === "in-main-building"), els = new Map(map.elements.map((e) => [e.id, e])), names = new Map(map.map.areas.map((q) => [q.id, q.name]));
+  const { mats } = slowMats(), placed = map.placements.filter((p) => p.area === a.id).map((p, i) => { const e = els.get(p.elementId); return { id: `${i}`, kind: e.id.replace(/^campus-/, ""), img: e.imageUrl, x: p.x, y: p.y, w: e.width, h: e.height, layer: e.layer, ...(p.toArea ? { label: names.get(p.toArea) } : {}) }; });
+  const r = m.buildInterior(a.width, a.height, placed, mats); assert.ok(r.open);
+  const doors = placed.filter((p) => p.kind === "room-door"); assert.equal(doors.length, 9);
+  assert.equal(pictured(r).filter((o) => o.position.y > 1.5 && o.material.map?.isCanvasTexture && Math.abs(o.position.y - 1.8) < 0.15).length, 9);
 });
 check("grid: the grey tower at its end stands clear of the grid", () => {
   const { mats } = slowMats(), b = m.buildBuilding(site({ look: "grid", floors: 3 }), mats, { n: "X", x: 8, y: 4 });

@@ -44,6 +44,17 @@ export function findPlaces(elements: spaceElement[]): Place[] {
     .map((e) => ({ name: PLACE_NAMES[e.element.id]!, x: e.x, y: e.y, w: e.element.width, h: e.element.height }));
 }
 
+// How to leave the room you are in and what else its floor marks mean. `placed`: what is in it.
+export function roomHint(areaId: string, placed: Pick<spaceElement, 'element' | 'to'>[], touch: boolean): string {
+  if (/-\d+f$/.test(areaId)) return 'Take the stairs (orange arrows) down to the ground floor.';
+  const leads = (kind: string) => placed.find((e) => e.element.id === `campus-${kind}` && e.to)?.to?.area;
+  const out = leads('door-out'), hints: string[] = [];
+  if (out) hints.push(`${touch ? 'Step on the green mat' : 'Walk onto the green mat at the bottom'} to go back ${out === 'main' ? 'outside' : 'to the corridor'}.`);
+  if (leads('door-in')) hints.push('Each door along the corridor leads to the department on its board.');
+  if (leads('stairs-up')) hints.push('Green arrows lead upstairs.');
+  return hints.join(' ');
+}
+
 // Closest landmark within `range` tiles of (x, y), measured to the edge of its footprint.
 export function nearestPlace(places: Place[], x: number, y: number, range = 3): string | null {
   let best: { name: string; d: number } | null = null;

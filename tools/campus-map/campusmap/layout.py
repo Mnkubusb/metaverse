@@ -81,6 +81,8 @@ class Layout:
     doors: list = field(default_factory=list)
     # name -> (x, y): a way in through a west wall; (x, y) and (x, y + 1) are the tiles outside it
     fronts: dict = field(default_factory=dict)
+    inside: dict = field(default_factory=dict)  # building -> the one whose corridor it is entered from
+    named: list = field(default_factory=list)   # every named building placed, in order: each has rooms
     hedged: dict = field(default_factory=dict)  # garden name -> (x, y) of its gate
     hedges: dict = field(default_factory=dict)  # garden name -> (outline of the hedged ground, the hedge tiles along it)
     gate: dict | None = None  # the college gate: middles of its pillars x0, x1, their z, wall tiles left and right
@@ -235,15 +237,26 @@ def front_door(grid, cells, at):
     return out, y
 
 
+def entered_inside(grid, buildings, fronts, inside):
+    """building -> host for `inside` {host: [building, ...]}, of those on the map. A host needs a
+    front (`fronts`) that works, or everything keeps its outside doors."""
+    ids = {f.name: f.osm_id for f in buildings if f.name}
+    return {name: host for host, names in inside.items()
+            if host in ids and host in fronts and front_door(grid, building_cells(grid, ids[host]), fronts[host])
+            for name in names if name in ids}
+
+
 def place_building(lay, grid, feat, style, rng, open_set=None, at=None, front=None):
+    """`lay.inside` says which buildings have no door in their south wall."""
     cells = building_cells(grid, feat.osm_id)
     if not cells:
         return
     cellset = set(cells)
     same = lambda x, y: (x, y) in cellset  # noqa: E731
     door = door_position(cells, open_set, at) if feat.name else None
+    shut = feat.name and (feat.name in lay.inside or feat.name in lay.inside.values())
     door_cells = set()
-    if door:
+    if door and not shut:
         dx, dy = door
         door_cells = {(dx, dy + 1), (dx + 1, dy + 1)}
     inner = {(x, y) for (x, y) in cells if ring_variant(same, x, y) == "inner"}
@@ -270,8 +283,10 @@ def place_building(lay, grid, feat, style, rng, open_set=None, at=None, front=No
             lay.put(f"wall-{walls}", x, y)
     if door:
         dx, dy = door
-        lay.put("door", dx, dy)
-        lay.doors.append((feat.name, dx, dy))
+        lay.named.append(feat.name)
+        if not shut:
+            lay.put("door", dx, dy)
+            lay.doors.append((feat.name, dx, dy))
         way = front and front_door(grid, cells, front)
         if way:
             lay.fronts[feat.name] = way
@@ -284,6 +299,8 @@ def place_building(lay, grid, feat, style, rng, open_set=None, at=None, front=No
         key = f"sign:{slug(feat.name)}"
         lay.signs[key] = feat.name
         lay.put(key, dx - (SIGN_W - 2) // 2, dy - 1, w=SIGN_W, h=SIGN_H, image_url=f"/campus/sign-{slug(feat.name)}.png")
+        if shut:
+            return
         # approach: paver strip from the door down to the nearest road row (or 3 tiles)
         for y in range(dy + 2, min(dy + 2 + DOOR_APPROACH, grid.height)):
             for x in (dx, dx + 1):
@@ -576,6 +593,9 @@ def main_gate(lay, grid, gate=None):
     Pillars, flag, arch, and the spawn on that road."""
     roads = grid.find("road")
     main = next(((dx, dy) for name, dx, dy in lay.doors if name == "Main Building"), None)
+    front = lay.fronts.get("Main Building")
+    if front and not main:
+        main = front[0] - 1, front[1] - 2  # so that it is the ground before the front that counts
     if gate:
         tx, ty = gate
         near = min(roads, key=lambda c: (c[0] + 0.5 - tx) ** 2 + (c[1] + 0.5 - ty) ** 2)
@@ -634,7 +654,6 @@ def main_gate(lay, grid, gate=None):
                 lay.put("block-1x2", x, y - 3, w=1, h=2, image_url="/campus/block.png")
         lay.gate = {"x0": x0 - 0.5, "x1": x1 + 1.5, "z": y - 0.5, "left": _gate_wall(lay, grid, x0 - 2, y - 1, -1),
                     "right": _gate_wall(lay, grid, x1 + 2, y - 1, 1)}
-        front = lay.fronts.get("Main Building")
         if front:
             tx, ty = front[0] - 3, front[1] + 5
         elif main:
@@ -729,8 +748,9 @@ def place_plan_props(lay, grid, plan, occupied):
         lay.signs[key] = text
 
 
-def build(features, width, height, rng, plan=None, gate=None, doors=None, fronts=None, hedged=None):
-    """The layout of a map. The last four are corrections.GATE, DOORS, FRONTS and HEDGED in tiles."""
+def build(features, width, height, rng, plan=None, gate=None, doors=None, fronts=None, hedged=None, inside=None):
+    """The layout of a map. gate, doors, fronts and hedged are corrections.GATE, DOORS, FRONTS and HEDGED
+    in tiles; inside is corrections.INSIDE."""
     lay = Layout(width, height)
     grid = paint(features, width, height)
     buildings = [f for f in features if f.kind == "building"]
@@ -744,6 +764,7 @@ def build(features, width, height, rng, plan=None, gate=None, doors=None, fronts
     lay.grid = grid
     lay.features = [f for f in features if f.kind != "building"] + buildings
     open_set = open_cells(grid) if grid.find("road") else None
+    lay.inside = entered_inside(grid, buildings, fronts or {}, inside or {})
     placed = set()  # outlines sharing an id were painted as one building: place it once
     for i, f in enumerate(sorted(buildings, key=lambda f: f.osm_id)):
         if f.osm_id in placed:

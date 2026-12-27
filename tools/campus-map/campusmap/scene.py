@@ -121,6 +121,7 @@ def build(lay, map_id):
         feats.append(d)
 
     props = []
+    shut = {*lay.inside, *lay.inside.values()}
     planted = set().union(*(tiles for _, tiles in lay.hedges.values()))  # drawn along their outline
     for p in lay.placements:
         if p.area != "main":
@@ -129,6 +130,8 @@ def build(lay, map_id):
         if e.layer == "floor" or p.key.startswith(SKIN) or p.key.startswith("road:"):
             continue
         d = {"k": p.key, "x": p.x, "y": p.y, "w": e.width, "h": e.height, "img": e.image_url}
+        if p.key in lay.signs and p.key.startswith("sign:") and lay.signs[p.key] in shut:
+            continue  # a name on the plan only: there is no door for a board to hang over
         if p.key in lay.signs:
             d["t"] = lay.signs[p.key]
         if p.key == "hedge" and (p.x, p.y) in planted:

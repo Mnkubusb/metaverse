@@ -126,46 +126,39 @@ await step("movement is validated", async () => {
     pa.send("move", { x: GATE.x - 1, y: GATE.y - 8 });
     assert.equal((await pa.next("movement-rejected")).payload.y, GATE.y);
 });
-await step("walking onto a door leads into the building and the exit mat leads back out", async () => {
+await step("the main entrance leads to the corridor, its doors into the departments, and the exit mats back out", async () => {
     const space = (await call("GET", `/space/${spaceId}`, null, a.token)).body;
     assert.ok(space.areas.length >= 14, "the campus map has building interiors");
-    const door = space.elements.find((e) => e.element.id === "campus-door-in" && e.to?.area === "in-visvesvaraya-hall");
-    assert.ok(door, "the hall has a door");
-    // walk from the gate to the tile below the door, then step onto it
-    const route = walkRoute(space, "main", { x: GATE.x - 1, y: GATE.y }, { x: door.x, y: door.y + 1 });
-    assert.ok(route, "the door is reachable from the gate");
-    await new Promise((r) => setTimeout(r, 65)); // the server allows one step per 60 ms
-    for (const tile of route) {
-        pa.send("move", tile);
-        await pa.next("movement-accepted");
-        await new Promise((r) => setTimeout(r, 65));
-    }
-    pa.send("move", { x: door.x, y: door.y });
-    const inside = (await pa.next("teleported")).payload;
-    assert.equal(inside.area, "in-visvesvaraya-hall");
-    assert.deepEqual({ x: inside.x, y: inside.y }, { x: door.to.x, y: door.to.y });
-    // the exit mats are just below the indoor spawn
-    const exit = space.elements.find((e) => e.area === "in-visvesvaraya-hall" && e.element.id === "campus-door-out");
-    assert.ok(exit, "the room has an exit mat");
-    const toExit = walkRoute(space, "in-visvesvaraya-hall", { x: inside.x, y: inside.y }, { x: exit.x, y: exit.y - 1 });
-    for (const tile of toExit) {
-        pa.send("move", tile);
-        await pa.next("movement-accepted");
-        await new Promise((r) => setTimeout(r, 65));
-    }
-    await new Promise((r) => setTimeout(r, 65)); // the server allows one step per 60 ms
-    pa.send("move", { x: exit.x, y: exit.y });
-    const outside = (await pa.next("teleported")).payload;
-    assert.equal(outside.area, "main");
-    assert.deepEqual({ x: outside.x, y: outside.y }, { x: exit.to.x, y: exit.to.y });
-    // walk back to the gate so the later steps start where they expect
-    await new Promise((r) => setTimeout(r, 65));
-    const home = walkRoute(space, "main", { x: outside.x, y: outside.y }, { x: GATE.x - 1, y: GATE.y });
-    for (const tile of home) {
-        pa.send("move", tile);
-        await pa.next("movement-accepted");
-        await new Promise((r) => setTimeout(r, 65));
-    }
+    let at = { area: "main", x: GATE.x - 1, y: GATE.y };
+    const pause = () => new Promise((r) => setTimeout(r, 65)); // the server allows one step per 60 ms
+    const walk = async (to) => {
+        const route = walkRoute(space, at.area, at, to);
+        assert.ok(route, `${to.x},${to.y} in ${at.area} can be walked to`);
+        for (const tile of route) {
+            await pause();
+            pa.send("move", tile);
+            await pa.next("movement-accepted");
+        }
+        at = { ...at, ...to };
+    };
+    // walk to the tile beside a mat (`dx`, `dy` from it), step onto it, and arrive where it leads
+    const take = async (kind, to, dx, dy) => {
+        const door = space.elements.find((e) => (e.area ?? "main") === at.area && e.element.id === `campus-${kind}` && e.to?.area === to);
+        assert.ok(door, `a ${kind} from ${at.area} to ${to}`);
+        await walk({ x: door.x + dx, y: door.y + dy });
+        await pause();
+        pa.send("move", { x: door.x, y: door.y });
+        const { area, x, y } = (await pa.next("teleported")).payload;
+        assert.deepEqual({ area, x, y }, { area: to, x: door.to.x, y: door.to.y });
+        at = { area, x, y };
+    };
+    assert.ok(!space.elements.some((e) => (e.area ?? "main") === "main" && e.to?.area === "in-visvesvaraya-hall"), "the hall has no door outside");
+    await take("door-in", "in-main-building", -1, 0);
+    await take("door-in", "in-visvesvaraya-hall", 0, 1);
+    await take("door-out", "in-main-building", 0, -1);
+    await take("door-out", "main", 0, -1);
+    await walk({ x: GATE.x - 1, y: GATE.y }); // so the later steps start where they expect
+    await pause();
 });
 const pb = await connect(b.token, spaceId, WS_B);
 await pb.next("space-joined");

@@ -631,6 +631,132 @@ def railing():
 
 # --------------------------------------------------------------------------- catalogue
 
+def wall_white():
+    """The corridor's back wall: cream above, whitewashed below, a dark stone skirting."""
+    im, d = new(1, 2)
+    d.rectangle((0, 0, 31, 63), fill=(246, 242, 232))
+    d.rectangle((0, 0, 31, 6), fill=(190, 186, 174))
+    d.line((0, 7, 31, 7), fill=OUTLINE)
+    d.rectangle((0, 8, 31, 40), fill=(238, 230, 200))
+    d.rectangle((0, 57, 31, 63), fill=(96, 108, 106))
+    return im
+
+
+def floor_stone():
+    """Dark grey stone slabs, a little uneven in colour."""
+    im, d = new(1, 1, (112, 118, 120, 255))
+    for x, y, c in ((0, 0, (106, 113, 116)), (16, 0, (120, 125, 126)), (0, 16, (118, 123, 124)), (16, 16, (108, 115, 119))):
+        d.rectangle((x, y, x + 15, y + 15), fill=c)
+        d.line((x, y + 15, x + 15, y + 15), fill=(92, 97, 100))
+        d.line((x + 15, y, x + 15, y + 15), fill=(92, 97, 100))
+    return im
+
+
+def floor_court():
+    """The courtyard's stone paving, open to the sky."""
+    im, d = new(1, 1, (168, 164, 152, 255))
+    for x0, y0, x1, y1, c in ((0, 0, 17, 10, (176, 172, 160)), (18, 0, 31, 13, (162, 158, 148)), (0, 11, 11, 31, (160, 157, 146)),
+                              (12, 14, 31, 22, (174, 170, 158)), (12, 23, 31, 31, (166, 163, 152))):
+        d.rectangle((x0, y0, x1, y1), fill=c, outline=(136, 133, 122))
+    return im
+
+
+def corridor_line():
+    """The cream line painted along both sides of the corridor."""
+    im, d = new(1, 1)
+    d.rectangle((0, 14, 31, 17), fill=(222, 214, 192))
+    return im
+
+
+def emblem_wall():
+    im, d = new(3, 2)
+    d.rectangle((6, 6, 89, 60), fill=(240, 212, 198), outline=(176, 60, 48))
+    cx, cy, red = 48, 32, (190, 52, 42)
+    pts = []
+    for i in range(48):
+        a, k = i / 48 * math.tau, 23 if i % 4 < 2 else 19
+        pts.append((cx + math.cos(a) * k, cy + math.sin(a) * k))
+    d.line(pts + pts[:2], fill=red, width=2)
+    d.line((37, 38, 59, 38, 41, 31, 37, 38), fill=red, width=1)
+    d.line((48, 37, 48, 20), fill=red, width=2)
+    d.rectangle((41, 43, 55, 45), fill=red)
+    return im
+
+
+def jali():
+    """A window of cast lattice with daylight behind it."""
+    im, d = new(2, 2)
+    d.rectangle((3, 6, 60, 60), fill=(236, 234, 226), outline=(170, 168, 160))
+    for r, y in enumerate(range(9, 56, 9)):
+        for x in range(7 + (r % 2) * 5, 54, 10):
+            d.polygon([(x + 3, y), (x + 6, y + 4), (x + 3, y + 8), (x, y + 4)], fill=(150, 200, 214))
+    return im
+
+
+def room_door():
+    """A brown door in a dark frame under its board (row 0 is left for the board)."""
+    im, d = new(2, 2)
+    d.rectangle((12, 20, 51, 63), fill=(70, 60, 54))
+    for x in (15, 33):
+        d.rectangle((x, 23, x + 15, 63), fill=(140, 84, 50), outline=(96, 56, 34))
+        d.rectangle((x + 3, 27, x + 12, 40), outline=(112, 66, 40))
+        d.rectangle((x + 3, 45, x + 12, 59), outline=(112, 66, 40))
+    d.rectangle((29, 42, 30, 47), fill=(214, 184, 96))
+    d.rectangle((33, 42, 34, 47), fill=(214, 184, 96))
+    return im
+
+
+def extinguisher():
+    im, d = new(1, 1)
+    d.rectangle((12, 8, 20, 28), fill=(198, 40, 36), outline=OUTLINE)
+    d.rectangle((14, 4, 18, 8), fill=(40, 40, 44))
+    d.line((18, 6, 23, 10), fill=(40, 40, 44), width=2)
+    d.rectangle((13, 14, 19, 19), fill=WHITE)
+    return im
+
+
+def pillar_red():
+    im, d = new(1, 2)
+    d.ellipse((4, 56, 28, 63), fill=(0, 0, 0, 50))
+    d.rectangle((8, 0, 23, 60), fill=(158, 54, 56), outline=(110, 34, 38))
+    d.line((11, 1, 11, 59), fill=(186, 84, 82))
+    d.rectangle((8, 56, 23, 60), fill=(200, 196, 186), outline=(110, 34, 38))
+    return im
+
+
+def palm_pot():
+    im, d = new(1, 2)
+    d.ellipse((7, 57, 25, 63), fill=(0, 0, 0, 50))
+    for a in range(200, 341, 20):
+        dx, dy = math.cos(math.radians(a)), math.sin(math.radians(a))
+        mid, tip = (16 + dx * 11, 46 + dy * 24), (16 + dx * 15, 46 + dy * 16)
+        d.line(((16, 48), mid, tip), fill=(46, 116, 56), width=3)
+        d.line(((16, 48), mid), fill=(86, 160, 76))
+    d.polygon([(9, 46), (23, 46), (21, 61), (11, 61)], fill=(70, 150, 144), outline=(38, 96, 94))
+    return im
+
+
+def model_case():
+    """The scale model of the college under glass."""
+    im, d = new(2, 1)
+    d.rectangle((3, 14, 60, 30), fill=(176, 116, 62), outline=(110, 68, 36))
+    d.rectangle((4, 2, 59, 14), fill=(176, 206, 200), outline=(90, 100, 100))
+    d.rectangle((7, 9, 56, 13), fill=(74, 122, 90))
+    for x, w in ((10, 12), (25, 5), (33, 14), (50, 4)):
+        d.rectangle((x, 6, x + w, 10), fill=(238, 234, 222), outline=(150, 146, 136))
+    return im
+
+
+def steel_bench():
+    im, d = new(2, 1)
+    for x in (3, 23, 43):
+        d.rectangle((x, 6, x + 17, 17), fill=(176, 182, 188), outline=(90, 96, 102))
+        d.rectangle((x, 18, x + 17, 23), fill=(204, 208, 212), outline=(90, 96, 102))
+    d.line((6, 24, 6, 30), fill=(90, 96, 102), width=2)
+    d.line((57, 24, 57, 30), fill=(90, 96, 102), width=2)
+    return im
+
+
 def catalogue(element):
     """Registers every interior element through generate.py's element() helper."""
     element("floor-wood", floor_wood(), "floor", False)
@@ -708,6 +834,20 @@ def catalogue(element):
     element("diya-row", diya_row(), "objects", True)
     element("railing", railing(), "objects", True)
 
+    # the Main Building's hall and corridor, from a walk through it on video
+    element("in-wall-back-white", wall_white(), "wall", True)
+    element("floor-stone", floor_stone(), "floor", False)
+    element("floor-court", floor_court(), "floor", False)
+    element("corridor-line", corridor_line(), "floor", False)
+    element("emblem-wall", emblem_wall(), "topObjects", False)
+    element("jali", jali(), "topObjects", False)
+    element("room-door", room_door(), "topObjects", False)
+    element("extinguisher", extinguisher(), "topObjects", False)
+    element("pillar-red", pillar_red(), "objects", True)
+    element("palm-pot", palm_pot(), "objects", True)
+    element("model-case", model_case(), "objects", True)
+    element("steel-bench", steel_bench(), "objects", True)
+
 
 # --------------------------------------------------------------------------- rooms
 
@@ -718,13 +858,14 @@ class Room:
     big tiled elements rather than one per tile, to keep the number of placements down.
     """
 
-    def __init__(self, area_id, name, w, h, floor="floor-tile", wall="in-wall-back", put=None, tiled=None, exit=True):
+    def __init__(self, area_id, name, w, h, floor="floor-tile", wall="in-wall-back", put=None, tiled=None, exit=True,
+                 exit_x=None, windows=True):
         self.id = area_id
         self.name = name
         self.w, self.h = w, h
         self._put = put
-        self.exit_x = w // 2 - 1  # exit mats at exit_x and exit_x + 1 on the bottom row
-        self.spawn = (w // 2 - 1, h - 2)
+        self.exit_x = w // 2 - 1 if exit_x is None else exit_x  # exit mats at exit_x and exit_x + 1 on the bottom row
+        self.spawn = (self.exit_x, h - 2)
         self.put(tiled(floor, w, h), 0, 0)
         self.put(tiled(wall, w, 2), 0, 0)
         if exit:
@@ -734,6 +875,8 @@ class Room:
             self.put(tiled("in-wall-front", w, 1), 0, h - 1)
         self.put(tiled("in-wall-side", 1, h - 3), 0, 2)
         self.put(tiled("in-wall-side", 1, h - 3), w - 1, 2)
+        if not windows:
+            return
         # windows and a clock along the back wall
         for x in range(3, w - 3, 4):
             self.put("window-in", x, 0)
@@ -993,6 +1136,50 @@ def temple(r):
             r.put("railing", x, 6)
     r.put("plant", 1, r.h - 2)
     r.put("plant", r.w - 2, r.h - 2)
+
+
+HALL = 14        # the entrance hall's width
+DOOR_EVERY = 5   # tiles of corridor for each door
+CORRIDOR_H = 12  # wall 2, doormats 1, corridor 3, pillars 1, courtyard 4, front wall 1
+
+
+def corridor_size(doors):
+    return HALL + doors * DOOR_EVERY + 1, CORRIDOR_H
+
+
+def corridor_door(i):
+    """x of the i-th door along the corridor (2 wide)."""
+    return HALL + i * DOOR_EVERY + 1
+
+
+def corridor(r, doors, tiled):
+    """The entrance hall (the college's emblem between lattice windows, the model of the campus, the
+    stairs) and right of it a veranda with a row of doors, red pillars and palms along a courtyard."""
+    mid, end = HALL // 2, r.w - 1
+    r.put(tiled("floor-court", end - HALL, r.h - 8), HALL, 7)
+    for y in (3, 5):
+        r.put(tiled("corridor-line", end - 1, 1), 1, y)
+    r.put("emblem-wall", mid - 2, 0)
+    r.put("jali", mid - 4, 0)
+    r.put("jali", mid + 1, 0)
+    r.put("poster-blue", 1, 0)
+    r.put("poster-red", 2, 0)
+    r.put("model-case", mid - 1, 2)
+    for x in (mid - 3, mid + 2):
+        r.put("palm-pot", x, 1)
+    r.put("notice-board", HALL - 3, 1)
+    for y in (r.h - 5, r.h - 3):
+        r.put("palm-pot", HALL - 1, y - 1)
+    r.put("palm-pot", 1, r.h - 3)
+    for i in range(doors):
+        x = HALL + i * DOOR_EVERY
+        r.put("pillar-red", x, 5)
+        r.put("palm-pot", x + 2, 5)
+        if i % 2:
+            r.put("extinguisher", x, 1)
+        elif x + 4 < end:
+            r.put("steel-bench", x + 3, 2)
+    r.put("pillar-red", end - 1, 5)
 
 
 TEMPLATES = {

@@ -204,6 +204,10 @@ export class World3D {
     this.world = this.room;
     this.scene.add(this.world.group);
     this.setIndoors(true);
+    if (this.room.open) { // daylight over the courtyard
+      this.scene.background = new THREE.Color(0xbcd6ea);
+      this.hemi.intensity = 2.3;
+    }
     this.mountShown();
   }
 

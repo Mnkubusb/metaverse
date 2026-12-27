@@ -11,7 +11,7 @@ import { pictureLoader, waitsForPictures } from '@/lib/pictures';
 import ChatPanel from './ChatPanel';
 import AvatarPicker, { AvatarSprite } from '../avatar/AvatarPicker';
 import { EMOTES, emojiFor } from '@/lib/emotes';
-import { findPlaces, nearestPlace } from '@/lib/places';
+import { findPlaces, nearestPlace, roomHint } from '@/lib/places';
 import { findInteraction, Interaction, nearestScreen, ScreenSpot, screenDistance, screensIn } from '@/lib/interactions';
 import WatchParty, { Rect } from './WatchParty';
 import type { Person } from './ChatPanel';
@@ -597,9 +597,11 @@ const SpaceGrid = ({ id }: { id: string }) => {
     shownTargetRef.current = 0;
     try {
       if (!indoors) { world.load(scene3d); return; }
+      const nameOf = new Map((space?.areas ?? []).map((x) => [x.id, x.name]));
       const placed: PlacedElement[] = areaElements.map((e) => ({
         id: e.id, kind: e.element.id.replace(/^campus-/, ''), img: e.element.imageUrl,
         x: e.x, y: e.y, w: e.element.width, h: e.element.height, layer: e.element.layer ?? 'objects',
+        label: e.to ? nameOf.get(e.to.area) : undefined,
       }));
       world.loadInterior(area.width, area.height, placed);
       // a share that started before this room (or this renderer) was ready
@@ -609,7 +611,7 @@ const SpaceGrid = ({ id }: { id: string }) => {
       console.warn('3D scene failed to build, using the 2D map', err);
       setGlOk(false);
     }
-  }, [view3d, scene3d, indoors, area, areaElements]);
+  }, [view3d, scene3d, indoors, area, areaElements, space?.areas]);
 
   // --- data loading ---------------------------------------------------------
   useEffect(() => {
@@ -1646,9 +1648,7 @@ const SpaceGrid = ({ id }: { id: string }) => {
               ))}
             </p>
           )}
-          {indoors && <p className="mt-2 text-xs text-emerald-200">{/-\d+f$/.test(area!.id)
-            ? 'Take the stairs (orange arrows) down to the ground floor.'
-            : touch ? 'Step on the green mat to go back outside. Green arrows lead upstairs.' : 'Walk onto the green mat at the bottom to go back outside. Green arrows lead upstairs.'}</p>}
+          {indoors && <p className="mt-2 text-xs text-emerald-200">{roomHint(area!.id, areaElements, touch)}</p>}
         </div>
         <button
           type="button"
