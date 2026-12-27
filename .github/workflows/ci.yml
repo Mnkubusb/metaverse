@@ -63,6 +63,7 @@ jobs:
           node --experimental-strip-types apps/web/test/follow.test.mjs
           node --experimental-strip-types apps/web/test/chunks.test.mjs
           node --experimental-strip-types apps/web/test/pictures.test.mjs
+          node --experimental-strip-types apps/web/test/rooms.test.mjs
           node apps/web/test/world3d.test.mjs
           node apps/ws/test/blocked-tiles.test.mjs
           node apps/ws/test/move-limit.test.mjs
