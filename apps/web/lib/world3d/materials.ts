@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { clonePatched } from './patch';
+import { type Wear, weathered } from './weather';
 
 const TEX = '/world3d/tex';
 /** How brightly things glow after dark. */
@@ -51,20 +53,25 @@ function roomsPicture() {
   return t;
 }
 
-/** Loads and caches the PBR texture sets (CC0, ambientCG) and the materials built from them. */
+/** Loads and caches the PBR texture sets (CC0: ambientCG and Poly Haven) and the materials built from them. */
 export class Materials {
   private textures = new Map<string, THREE.Texture>();
   private cache = new Map<string, THREE.Material>();
   private rooms: THREE.Texture | null = null;
   private night = false;
   private gone = false;
+  /** 1 while surfaces work out their fine detail, 0 on the lowest quality step (read by their shaders every frame) */
+  readonly detail = { value: 1 };
   constructor(private anisotropy: number, private load: Load = download) {}
+
+  setDetail(on: boolean) { this.detail.value = on ? 1 : 0; }
 
   texture(name: string, srgb: boolean) {
     const key = `${name}:${srgb}`;
     let t = this.textures.get(key);
     if (!t) {
       const made = t = new THREE.Texture(onePixel(name.endsWith('-n') ? STAND_IN.relief : name.endsWith('-orm') ? STAND_IN.packed : STAND_IN.colour) as unknown as HTMLImageElement);
+      t.name = name;
       t.wrapS = t.wrapT = THREE.RepeatWrapping;
       t.anisotropy = this.anisotropy;
       if (srgb) t.colorSpace = THREE.SRGBColorSpace;
@@ -83,7 +90,7 @@ export class Materials {
   /** A textured standard material: colour, relief, and shading and shine that vary over the surface
    *  (`roughness` is their average). `tint` multiplies the colour map. UVs are in tiles, so the
    *  geometry decides how big the texture appears. */
-  surface(name: string, opts: { tint?: number; bright?: number; roughness?: number; metalness?: number; normalScale?: number; vertexColors?: boolean; polygonOffset?: number } = {}) {
+  surface(name: string, opts: { tint?: number; bright?: number; roughness?: number; metalness?: number; normalScale?: number; vertexColors?: boolean; polygonOffset?: number; /** worn by the weather (weather.ts) */ weather?: Wear } = {}) {
     const key = `surface:${name}:${JSON.stringify(opts)}`;
     let m = this.cache.get(key) as THREE.MeshStandardMaterial | undefined;
     if (!m) {
@@ -107,12 +114,13 @@ export class Materials {
         m.polygonOffsetFactor = -opts.polygonOffset;
         m.polygonOffsetUnits = -opts.polygonOffset * 2;
       }
+      if (opts.weather) weathered(m, opts.weather, this.detail);
       this.cache.set(key, m);
     }
     return m;
   }
 
-  plain(color: number, opts: { roughness?: number; metalness?: number; emissive?: number; emissiveIntensity?: number; side?: THREE.Side; polygonOffset?: number; envMapIntensity?: number } = {}) {
+  plain(color: number, opts: { roughness?: number; metalness?: number; emissive?: number; emissiveIntensity?: number; side?: THREE.Side; polygonOffset?: number; envMapIntensity?: number; weather?: Wear } = {}) {
     const key = `plain:${color}:${JSON.stringify(opts)}`;
     let m = this.cache.get(key) as THREE.MeshStandardMaterial | undefined;
     if (!m) {
@@ -127,6 +135,7 @@ export class Materials {
         m.polygonOffsetFactor = -opts.polygonOffset;
         m.polygonOffsetUnits = -opts.polygonOffset * 2;
       }
+      if (opts.weather) weathered(m, opts.weather, this.detail);
       this.cache.set(key, m);
     }
     return m;
@@ -180,7 +189,7 @@ export class Materials {
     const key = `ghost:${m.uuid}`;
     let g = this.cache.get(key);
     if (!g) {
-      g = m.clone();
+      g = clonePatched(m); // (worn like the wall it stands in for)
       g.transparent = true;
       g.opacity = 0.22;
       g.depthWrite = false;

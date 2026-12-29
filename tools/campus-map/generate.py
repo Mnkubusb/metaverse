@@ -40,7 +40,7 @@ from pathlib import Path
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from campusmap import areas, corrections, emit, geo, layout, places, props, reach, scene, textures  # noqa: E402
+from campusmap import areas, corrections, cover, emit, geo, layout, places, props, reach, scene, textures  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 PUBLIC = ROOT / "apps/web/public/campus"
@@ -99,11 +99,23 @@ def write_sprites(lay, rooms):
         emit.render_label(key, text, e.width, e.height).save(PUBLIC / emit.sprite_file(e), optimize=True)
 
 
+def scene_covers(maps):
+    """The ground cover each 3D scene carries (only the campus has one traced). Raises if the traced
+    grid is missing or was made for a map of another size."""
+    return {map_id: cover.embed(cover.TRACED, lay.width, lay.height) for map_id, _, _, lay, _, _ in maps if map_id == MAP_ID}
+
+
+def write_scene(lay, map_id, covers):
+    """The 3D view's scene file for a map, with its ground cover if it has one."""
+    (SCENES / f"{map_id}.json").write_text(json.dumps(scene.build(lay, map_id, covers.get(map_id)), separators=(",", ":")) + "\n")
+
+
 def main():
+    maps = [build_campus()] + [build_place(p) for p in places.all_plans()]
+    covers = scene_covers(maps)  # (before anything is written: a stale grid must not leave a new map beside an old scene)
     textures.paint_ground(PUBLIC)
     props.render_all(PUBLIC)
     emit.render_forest_blocks(PUBLIC, random.Random(3))
-    maps = [build_campus()] + [build_place(p) for p in places.all_plans()]
 
     for old in PUBLIC.glob("road-*.png"):
         old.unlink()
@@ -138,7 +150,7 @@ def main():
         preview.resize((round(lay.width * k), round(lay.height * k)), Image.LANCZOS).convert("RGB").save(PUBLIC / thumb.rsplit("/", 1)[-1], optimize=True)
         out.write_text(json.dumps(emit.to_json(lay, map_id, name, thumb, area_defs), indent=1) + "\n")
         SCENES.mkdir(exist_ok=True)
-        (SCENES / f"{map_id}.json").write_text(json.dumps(scene.build(lay, map_id), separators=(",", ":")) + "\n")
+        write_scene(lay, map_id, covers)
         outdoors = sum(1 for p in lay.placements if p.area == "main")
         print(f"{map_id}: {lay.width}x{lay.height} tiles, {len(lay.elements)} elements, {len(lay.placements)} placements "
               f"({outdoors} outdoors), {reach.reachable_count(lay)} reachable tiles, spawn {lay.spawn}, "

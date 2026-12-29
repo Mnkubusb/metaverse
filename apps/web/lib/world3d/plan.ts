@@ -25,22 +25,25 @@ export interface EffectPlan {
   shadowMap: number;
   /** antialiasing samples of the film pipeline's picture */
   samples: number;
+  /** surfaces work out their fine detail (weather stains on walls, the ground's patchy grass and its relief) */
+  detail: boolean;
 }
 
-const PLAIN: EffectPlan = { post: false, ao: false, bloom: false, rays: false, clouds: 0, grass: 0, petals: false, softShadows: false, walkers: 0, mirror: false, lamps: false, lampShadows: false, shadowMap: 2048, samples: 0 };
+const PLAIN: EffectPlan = { post: false, ao: false, bloom: false, rays: false, clouds: 0, grass: 0, petals: false, softShadows: false, walkers: 0, mirror: false, lamps: false, lampShadows: false, shadowMap: 2048, samples: 0, detail: true };
 
 /**
  * `quality` is World3D's step (2 best, 0 lowest). Rooms always use the plain renderer: a shared
  * screen has to show its own colours, not graded ones.
  */
 export function effectPlan(o: { quality: number; indoors: boolean; night: boolean; backdrop?: boolean; /** can this machine draw into high-dynamic-range pictures? */ hdr?: boolean }): EffectPlan {
-  if (o.indoors) return { ...PLAIN, shadowMap: o.quality <= 0 ? 1024 : 2048 };
+  const detail = o.quality > 0;
+  if (o.indoors) return { ...PLAIN, detail, shadowMap: o.quality <= 0 ? 1024 : 2048 };
   const walkers = o.backdrop ? 0 : [2, 4, 8][o.quality] ?? 0;
-  if (o.quality <= 0 || o.hdr === false) return { ...PLAIN, walkers, shadowMap: o.quality <= 0 ? 1024 : 2048 };
+  if (o.quality <= 0 || o.hdr === false) return { ...PLAIN, detail, walkers, shadowMap: o.quality <= 0 ? 1024 : 2048 };
   const best = o.quality >= 2;
   return {
     post: true, ao: best, bloom: true, rays: !o.night, clouds: best ? 22 : 12,
-    grass: best ? 150 : 84, petals: true, softShadows: best, walkers, mirror: best, lamps: true, lampShadows: best && o.night, shadowMap: 2048, samples: 2,
+    grass: best ? 150 : 84, petals: true, softShadows: best, walkers, mirror: best, lamps: true, lampShadows: best && o.night, shadowMap: 2048, samples: 2, detail,
   };
 }
 

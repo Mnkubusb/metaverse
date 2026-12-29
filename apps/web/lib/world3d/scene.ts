@@ -11,6 +11,7 @@ import { buildFlag, buildLanterns } from './lanterns';
 import { isCutout } from './cutouts';
 import { landmarksFor } from './landmarks';
 import { GroundMask, groundMask } from './mask';
+import { crumbling, groundMaterial } from './ground';
 import { buildBellArch, buildMarigolds, buildStatue, buildTemple } from './stonework';
 import { type Body, buildWater, groundOpening, levelAt, waterBodies, withOpening } from './water';
 import { spansOver } from './flow';
@@ -52,6 +53,9 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
   const disposables: { dispose(): void }[] = [];
   const W = scene.width, H = scene.height;
   const sites = landmarksFor(scene), bodies = waterBodies(scene.features, sites);
+  const mask = groundMask(scene);
+  // a place traced from a satellite picture is open country: earth verges, not paved footways, beside its roads
+  const rural = mask.traced;
 
   // ---------------------------------------------------------------- flat ground layers
   const layer = (y: number, uv: number) => new FlatBuilder(y, uv);
@@ -76,7 +80,7 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
   for (const f of scene.features) {
     const p = f.p;
     switch (f.k) {
-      case 'lawn': lawn.polygon(p); break;
+      case 'lawn': if (!rural) lawn.polygon(p); break; // (out here the ground itself is the lawn: mask.ts keeps it grassy)
       case 'paver': paving.polygon(p); break;
       case 'asphalt': parking.polygon(p); break;
       case 'field': field.polygon(p); break;
@@ -93,9 +97,9 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
       }
       case 'road': {
         const w = f.w ?? 2;
-        sidewalk.ribbon(p, w + 2);
+        if (!rural) sidewalk.ribbon(p, w + 2);
         asphalt.ribbon(p, w);
-        if (w >= 3) dashes(marks, p, 0.5, 0.5, 0.07);
+        if (w >= (rural ? 4 : 3)) dashes(marks, p, 0.5, 0.5, 0.07); // (campus lanes have no centre line)
         for (const b of bodies) for (const span of spansOver(p, b.ring)) bridge(bridges, span, w / 2 + 1, b.level - b.depth);
         break;
       }
@@ -275,6 +279,7 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
   ground.rotateX(-Math.PI / 2);
   ground.translate(W / 2, 0, H / 2);
   const gp = ground.attributes.position!, guv = ground.attributes.uv!;
+  const groundTile = rural ? 5.3 : 2.9; // tiles one copy of the ground's picture covers: earth out here, grass in a town
   const colours = new Float32Array(gp.count * 3);
   const wooded = (x: number, z: number) => {
     const ix = Math.floor(x), iz = Math.floor(z);
@@ -289,7 +294,7 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
   };
   for (let i = 0; i < gp.count; i++) {
     const x = gp.getX(i), z = gp.getZ(i);
-    guv.setXY(i, x / 3.2, z / 3.2);
+    guv.setXY(i, x / groundTile, z / groundTile);
     // broad sun-bleached and lush patches, plus leaf litter and bare earth under the trees
     const macro = 0.86 + 0.26 * noise2(x / 13, z / 13, 5) + 0.1 * noise2(x / 4.1, z / 4.1, 9);
     const dry = noise2(x / 21, z / 21, 17);
@@ -308,66 +313,74 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
     disposables.push(cut);
     return cut;
   };
-  const groundMat = land(mats.surface('grass', { vertexColors: true, roughness: 1, normalScale: 0.8 }));
-  const groundMesh = new THREE.Mesh(ground, groundMat);
+  const earth = groundMaterial(mats, mask, W, H);
+  disposables.push(earth);
+  const groundMesh = new THREE.Mesh(ground, land(earth.material));
   groundMesh.receiveShadow = true;
   group.add(groundMesh);
   disposables.push(ground);
 
-  const addFlat = (b: FlatBuilder, m: THREE.Material) => {
+  // (materials are asked for only when something wears them: their pictures are downloads)
+  const addFlat = (b: FlatBuilder, m: () => THREE.Material) => {
     if (b.empty) return;
     const geo = b.build();
-    const mesh = new THREE.Mesh(geo, m);
+    const mesh = new THREE.Mesh(geo, m());
     mesh.receiveShadow = true;
     group.add(mesh);
     disposables.push(geo);
     return mesh;
   };
-  addFlat(sand, land(mats.surface('plaster2', { tint: 0xdcc690, roughness: 1, polygonOffset: 1 })));
-  addFlat(lawn, land(mats.surface('lawn', { tint: 0xd4ecb8, roughness: 1, polygonOffset: 1 })));
-  addFlat(field, land(mats.surface('lawn', { tint: 0xd8dc7a, roughness: 1, polygonOffset: 1 })));
-  addFlat(dirt, land(mats.surface('dirt', { tint: 0xd9b68a, roughness: 1, polygonOffset: 1.5 })));
-  addFlat(shore, land(mats.surface('plaster2', { tint: 0xcdb98a, roughness: 1, polygonOffset: 1.5 })));
-  addFlat(parking, mats.surface('asphalt', { bright: 1.9, roughness: 0.95, polygonOffset: 2 }));
-  addFlat(paving, mats.surface('paving', { tint: 0xe8ddd0, roughness: 0.9, polygonOffset: 2.5 }));
-  addFlat(court, mats.plain(0x3d7f62, { roughness: 0.85, polygonOffset: 2.5 }));
-  addFlat(courtLines, mats.plain(0xf2f2ec, { roughness: 0.8, polygonOffset: 3.5 }));
-  addFlat(sidewalk, mats.surface('concrete', { tint: 0xb9b4a8, roughness: 0.95, polygonOffset: 3 }));
-  addFlat(ballast, mats.surface('gravel', { tint: 0xb9ad9f, roughness: 1, polygonOffset: 3 }));
-  addFlat(asphalt, mats.surface('asphalt', { bright: 1.65, roughness: 0.9, polygonOffset: 4 }));
-  addFlat(marks, mats.plain(0xf0eee2, { roughness: 0.8, polygonOffset: 5 }));
-  addFlat(sleepers, mats.plain(0x5b4636, { roughness: 0.9, polygonOffset: 5 }));
-  addFlat(deck, mats.plain(0x4c70a8, { roughness: 0.7 }));
-  addFlat(platformEdge, mats.plain(0xe8c440, { roughness: 0.7, polygonOffset: 1 }));
+  addFlat(sand, () => land(mats.surface('plaster2', { tint: 0xdcc690, roughness: 1, polygonOffset: 1 })));
+  addFlat(lawn, () => land(mats.surface('meadow', { tint: 0xd4ecb8, bright: 1.25, roughness: 1, polygonOffset: 1 })));
+  addFlat(field, () => land(mats.surface('lawn', { tint: 0xd8dc7a, roughness: 1, polygonOffset: 1 })));
+  addFlat(dirt, () => land(mats.surface('dirt', { tint: 0xd9b68a, roughness: 1, polygonOffset: 1.5 })));
+  addFlat(shore, () => land(mats.surface('plaster2', { tint: 0xcdb98a, roughness: 1, polygonOffset: 1.5 })));
+  addFlat(parking, () => mats.surface('tarmac', { tint: 0xb9b4ac, roughness: 0.95, polygonOffset: 2 }));
+  addFlat(paving, () => mats.surface('paving', { tint: 0xe8ddd0, roughness: 0.9, polygonOffset: 2.5 }));
+  addFlat(court, () => mats.plain(0x3d7f62, { roughness: 0.85, polygonOffset: 2.5 }));
+  addFlat(courtLines, () => mats.plain(0xf2f2ec, { roughness: 0.8, polygonOffset: 3.5 }));
+  addFlat(sidewalk, () => mats.surface('concrete', { tint: 0xb9b4a8, roughness: 0.95, polygonOffset: 3 }));
+  addFlat(ballast, () => mats.surface('gravel', { tint: 0xb9ad9f, roughness: 1, polygonOffset: 3 }));
+  addFlat(asphalt, () => {
+    const tarmac = mats.surface('tarmac', { tint: 0xcfcac2, roughness: 0.9, polygonOffset: 4 });
+    if (!rural) return tarmac;
+    const worn = crumbling(tarmac.clone()); // no kerbs out here
+    disposables.push(worn);
+    return worn;
+  });
+  addFlat(marks, () => mats.plain(0xf0eee2, { roughness: 0.8, polygonOffset: 5 }));
+  addFlat(sleepers, () => mats.plain(0x5b4636, { roughness: 0.9, polygonOffset: 5 }));
+  addFlat(deck, () => mats.plain(0x4c70a8, { roughness: 0.7 }));
+  addFlat(platformEdge, () => mats.plain(0xe8c440, { roughness: 0.7, polygonOffset: 1 }));
 
   const wet = buildWater(bodies, sites, mats, disposables);
   wet.forEach((o) => group.add(o));
 
   const blockers: THREE.Object3D[] = [];
-  const addSolid = (b: MeshBuilder, m: THREE.Material, cast = true) => {
+  const addSolid = (b: MeshBuilder, m: () => THREE.Material, cast = true) => {
     if (b.empty) return;
     const geo = b.build();
-    const mesh = new THREE.Mesh(geo, m);
+    const mesh = new THREE.Mesh(geo, m());
     mesh.castShadow = cast;
     mesh.receiveShadow = true;
     group.add(mesh);
     disposables.push(geo);
   };
-  addSolid(raised, mats.surface('concrete', { tint: 0xd4d0c4, roughness: 0.9 }));
-  addSolid(bridges, mats.surface('concrete', { tint: 0xcac6ba, roughness: 0.92 }));
-  addSolid(steel, mats.plain(0xb9bec4, { roughness: 0.3, metalness: 1 }), false);
-  addSolid(fenceWood, mats.surface('wood', { tint: 0xc9a27a, roughness: 0.9 }));
-  addSolid(metal, mats.plain(0x2b3a34, { roughness: 0.42, metalness: 0.75 }));
-  addSolid(lampHeads, mats.lampHead(), false);
-  addSolid(wood, mats.surface('wood', { tint: 0xe0b98c, roughness: 0.75 }));
-  addSolid(hedge, mats.surface('lawn', { tint: 0x9fc48a, roughness: 1 }));
-  addSolid(binGreen, mats.plain(0x2f6b4a, { roughness: 0.6 }));
-  addSolid(gate, mats.surface('plaster', { tint: 0xb4514a, roughness: 0.85 }));
+  addSolid(raised, () => mats.surface('concrete', { tint: 0xd4d0c4, roughness: 0.9 }));
+  addSolid(bridges, () => mats.surface('concrete', { tint: 0xcac6ba, roughness: 0.92 }));
+  addSolid(steel, () => mats.plain(0xb9bec4, { roughness: 0.3, metalness: 1 }), false);
+  addSolid(fenceWood, () => mats.surface('wood', { tint: 0xc9a27a, roughness: 0.9 }));
+  addSolid(metal, () => mats.plain(0x2b3a34, { roughness: 0.42, metalness: 0.75 }));
+  addSolid(lampHeads, () => mats.lampHead(), false);
+  addSolid(wood, () => mats.surface('wood', { tint: 0xe0b98c, roughness: 0.75 }));
+  addSolid(hedge, () => mats.surface('lawn', { tint: 0x9fc48a, roughness: 1 }));
+  addSolid(binGreen, () => mats.plain(0x2f6b4a, { roughness: 0.6 }));
+  addSolid(gate, () => mats.surface('plaster', { tint: 0xb4514a, roughness: 0.85, weather: 'wall' }));
   if (!gate.empty) blockers.push(group.children[group.children.length - 1]!);
-  addSolid(gateTrim, mats.surface('concrete', { tint: 0xf0e6d2, roughness: 0.85 }));
-  addSolid(leaves, mats.surface('lawn', { tint: 0xe4ffc4, roughness: 1 }));
-  addSolid(railings, mats.plain(0x23262a, { roughness: 0.6, metalness: 0.5 }));
-  addSolid(whitewash, mats.surface('plaster', { tint: 0xf4f1e8, roughness: 0.9 }));
+  addSolid(gateTrim, () => mats.surface('concrete', { tint: 0xf0e6d2, roughness: 0.85 }));
+  addSolid(leaves, () => mats.surface('lawn', { tint: 0xe4ffc4, roughness: 1 }));
+  addSolid(railings, () => mats.plain(0x23262a, { roughness: 0.6, metalness: 0.5 }));
+  addSolid(whitewash, () => mats.surface('plaster', { tint: 0xf4f1e8, roughness: 0.9, weather: 'wall' }));
   const parked = buildBikes(bikes, mats);
   if (parked) group.add(parked);
   for (const [b, colour] of [[canopyBlue, 0x4e78a8], [canopyRed, 0xb04a3c]] as const) {
@@ -465,7 +478,7 @@ export function buildWorld(scene: SceneData, mats: Materials): BuiltWorld {
     groves: woods.groves,
     lamps: lampSpots,
     water: { bodies, unseen: wet.filter((o) => o.userData.unmirrored) },
-    mask: groundMask(scene),
+    mask,
     petals,
     night(on: boolean) { lanterns?.night(on); },
     update(time: number) {
@@ -607,7 +620,7 @@ function canopyGeometry(blobs: { x: number; y: number; z: number; rx: number; ry
     const core = new THREE.IcosahedronGeometry(light ? 1.12 : 1, light ? 0 : 1);
     const cp = core.attributes.position!;
     for (let v = 0; v < cp.count; v++) {
-      push(new THREE.Vector3(bl.x + cp.getX(v) * bl.rx * 0.7, bl.y + cp.getY(v) * bl.ry * 0.7, bl.z + cp.getZ(v) * bl.rx * 0.7), 0.03, 0.03, 0.5);
+      push(new THREE.Vector3(bl.x + cp.getX(v) * bl.rx * 0.7, bl.y + cp.getY(v) * bl.ry * 0.7, bl.z + cp.getZ(v) * bl.rx * 0.7), 0.03, 0.03, 0.6);
     }
     core.dispose();
     for (let i = 0; i < cardsPerBlob; i++) {
@@ -696,7 +709,7 @@ function plantTrees(trees: Tree[], mats: Materials, disposables: { dispose(): vo
       groveAt(list[0]!).detailed.add(mesh);
     };
     stand(g.wood, trunkMat, list);
-    stand(g.leaves, grownLeaves, list, (t) => colour.setHSL(0.225 + t.tint * 0.085, 0.5 + ((t.tint * 7) % 1) * 0.2, 0.2 + ((t.tint * 3) % 1) * 0.1));
+    stand(g.leaves, grownLeaves, list, (t) => colour.setHSL(0.2 + t.tint * 0.075, 0.36 + ((t.tint * 7) % 1) * 0.16, 0.27 + ((t.tint * 3) % 1) * 0.1));
     stand(g.flowers, grownFlowers, inFlower, (t) => colour.setHex(BLOSSOMS[t.flower!]!));
   }
 
@@ -718,7 +731,7 @@ function plantTrees(trees: Tree[], mats: Materials, disposables: { dispose(): vo
       trunk.setMatrixAt(i, m4);
       leaves.setMatrixAt(i, m4);
       // deep greens through olive, the dry-season foliage of central India
-      colour.setHSL(0.235 + t.tint * 0.085, 0.5 + (t.tint * 7 % 1) * 0.2, sp === 0 ? 0.25 + (t.tint * 3 % 1) * 0.1 : 0.2 + (t.tint * 5 % 1) * 0.09);
+      colour.setHSL(0.2 + t.tint * 0.075, 0.36 + (t.tint * 7 % 1) * 0.16, sp === 0 ? 0.3 + (t.tint * 3 % 1) * 0.1 : 0.25 + (t.tint * 5 % 1) * 0.09);
       if (t.flower !== undefined) colour.lerp(bloom.setHex(BLOSSOMS[t.flower]!), 0.5); // its blossom, seen from far off
       leaves.setColorAt(i, colour);
     });

@@ -69,7 +69,7 @@ def _floors(f, lay):
     return f.storeys or 1 + (f.osm_id * 2654435761 >> 7) % 2  # unnamed: one or two, stable per building
 
 
-def build(lay, map_id):
+def build(lay, map_id, cover=None):
     feats = []
     holes = {}
     for f in lay.features:
@@ -149,4 +149,6 @@ def build(lay, map_id):
         # how many outdoor placements the map has: a space whose own elements differ (edited, or
         # made from an older version of the map) no longer matches this scene
         "placements": sum(1 for p in lay.placements if p.area == "main"),
+        # how green the ground is, cell by cell (cover.py); places without one are grass all over
+        **({"cover": cover} if cover else {}),
     }

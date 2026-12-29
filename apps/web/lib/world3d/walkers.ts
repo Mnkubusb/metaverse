@@ -20,8 +20,9 @@ function occupied(scene: SceneData) {
     for (let k = 0; k <= g.right; k++) set(b + k, z);
     for (const x of [a, b]) { set(x, z - 1); set(x, z - 2); }
   }
-  const solid = groundMask({ ...scene, doors: [], features: scene.features.filter((f) => f.k === 'building') });
-  const { water } = groundMask(scene);
+  // (without the traced cover: bare earth has no grass on it either, and it is open ground)
+  const solid = groundMask({ ...scene, cover: undefined, doors: [], features: scene.features.filter((f) => f.k === 'building') });
+  const { water } = groundMask({ ...scene, cover: undefined });
   for (let y = 0; y < solid.h; y++) for (let x = 0; x < solid.w; x++) {
     const i = y * solid.w + x;
     if (!solid.grass[i] || water[i]) set(Math.floor(x / solid.res), Math.floor(y / solid.res));

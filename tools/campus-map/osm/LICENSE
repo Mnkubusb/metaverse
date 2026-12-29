@@ -11,3 +11,6 @@ https://docs.overturemaps.org/attribution/
 
 The outlines in campusmap/corrections.py (TRACED, COURSES, COURTYARDS) were traced by hand over
 Esri World Imagery (Esri, Maxar, Earthstar Geographics, and the GIS User Community).
+
+The file ground-cover.png is a coarse grid (one cell per 6 m) of how green the ground is, worked out by
+trace_cover.py from the same Esri World Imagery; it holds none of the imagery itself.

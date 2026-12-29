@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { growTree } from './branches';
 import { Pt, hash2, openRing, signedArea } from './geometry';
 import { sceneLight } from './light';
-import type { GroundMask } from './mask';
+import { EDGE_EASE, type GroundMask } from './mask';
 import { stream } from './noise';
 
 /** Seconds, shared by everything that moves in the wind. */
@@ -23,9 +23,26 @@ const sheet = (size: number, draw: (g: CanvasRenderingContext2D, rnd: () => numb
   return t;
 };
 
-/** Leaf clusters on a transparent sheet; the bottom-left corner is solid, for the canopy's core. */
-export function leafTexture() {
-  return leafTex ??= sheet(256, (g, rnd) => {
+type Load = (url: string, ok: (image: unknown) => void, bad: (err: unknown) => void) => void;
+const download: Load = (url, ok, bad) => { new THREE.ImageLoader().load(url, ok, undefined, bad); };
+let leafAge = 0; // goes up when the cards are forgotten: a picture asked for before then is no longer wanted
+
+/** Leaf clusters on a transparent sheet; the bottom-left corner is solid, for the canopy's core.
+ *  Photographed fronds (tex/leaf.png) once they arrive; painted leaves until then, or if they never do. */
+export function leafTexture(load: Load = download) {
+  if (leafTex) return leafTex;
+  const made = leafTex = paintedLeaves(), age = leafAge;
+  load('/world3d/tex/leaf.png', (image) => {
+    if (age !== leafAge) return;
+    made.dispose(); // (the painted card's copy on the GPU is another size)
+    made.image = image as HTMLImageElement;
+    made.needsUpdate = true;
+  }, (err) => console.warn('texture failed to load', 'leaf', err));
+  return made;
+}
+
+function paintedLeaves() {
+  return sheet(256, (g, rnd) => {
     for (let i = 0; i < 420; i++) {
       // leaves crowd the middle of the card and thin out towards its edge
       const a = rnd() * Math.PI * 2, r = Math.pow(rnd(), 0.62) * 256 * 0.46, len = 6 + rnd() * 6, l = 165 + Math.floor(rnd() * 90);
@@ -64,8 +81,12 @@ export function blossomTexture() {
   }, 21);
 }
 
-/** Frees the GPU copies (they upload again when next drawn). */
-export function releaseFoliageTextures() { leafTex?.dispose(); petalTex?.dispose(); }
+/** Frees the GPU copies (they upload again when next drawn). `forget` drops the cards themselves too,
+ *  and with them any picture still on its way: only the tests need that, to start each case afresh. */
+export function releaseFoliageTextures(forget = false) {
+  leafTex?.dispose(); petalTex?.dispose();
+  if (forget) { leafTex = petalTex = null; leafAge++; }
+}
 
 /** Cards that sway in the wind, lit as one soft crown: both faces keep the outward normal. */
 export function leafyMaterial(map: THREE.Texture, opts: THREE.MeshStandardMaterialParameters = {}, glow = 0.35) {
@@ -239,19 +260,21 @@ export function fallingPetals(trees: Shedding[], each: number) {
  */
 export class Grass {
   readonly mesh: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.MeshStandardMaterial>;
-  private uniforms = { uTime: windTime, uAt: { value: new THREE.Vector2() }, uFeet: { value: new THREE.Vector3() }, uSide: { value: 2 }, tMask: { value: null as THREE.Texture | null }, uMap: { value: new THREE.Vector2(1, 1) } };
+  private uniforms = { uTime: windTime, uAt: { value: new THREE.Vector2() }, uFeet: { value: new THREE.Vector3() }, uSide: { value: 2 }, tMask: { value: null as THREE.Texture | null }, uMap: { value: new THREE.Vector2(1, 1) }, uBeyond: { value: 1 } };
   private texture: THREE.DataTexture;
   static readonly GAP = 0.27;
 
   constructor(mask: GroundMask) {
-    const data = new Uint8Array(mask.w * mask.h);
-    data.set(mask.grass);
-    this.texture = new THREE.DataTexture(data, mask.w, mask.h, THREE.RedFormat);
+    // red: how tall the grass grows; green: how green the ground is there (bare, dry, lush)
+    const data = new Uint8Array(mask.w * mask.h * 2);
+    for (let i = 0; i < mask.grass.length; i++) { data[i * 2] = mask.grass[i]!; data[i * 2 + 1] = mask.cover[i]!; }
+    this.texture = new THREE.DataTexture(data, mask.w, mask.h, THREE.RGFormat);
     this.texture.magFilter = this.texture.minFilter = THREE.LinearFilter;
     this.texture.unpackAlignment = 1;
     this.texture.needsUpdate = true;
     this.uniforms.tMask.value = this.texture;
     this.uniforms.uMap.value.set(mask.w / mask.res, mask.h / mask.res);
+    this.uniforms.uBeyond.value = mask.beyond;
     // a tuft: four bent blades, each three triangles, narrowing to a point
     const p: number[] = [], bend: number[] = [];
     for (let b = 0; b < 4; b++) {
@@ -268,7 +291,7 @@ export class Grass {
     const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95, side: THREE.DoubleSide });
     m.onBeforeCompile = (shader) => {
       Object.assign(shader.uniforms, this.uniforms);
-      shader.vertexShader = `uniform float uTime, uSide; uniform vec2 uAt, uMap; uniform vec3 uFeet; uniform sampler2D tMask; attribute vec2 aBend; varying vec3 vGrass;
+      shader.vertexShader = `uniform float uTime, uSide, uBeyond; uniform vec2 uAt, uMap; uniform vec3 uFeet; uniform sampler2D tMask; attribute vec2 aBend; varying vec3 vGrass;
         float h1(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
         ${shader.vertexShader}`.replace('#include <begin_vertex>', `
         vec2 cell = vec2(mod(float(gl_InstanceID), uSide), floor(float(gl_InstanceID) / uSide));
@@ -276,8 +299,10 @@ export class Grass {
         cell += floor((mid - cell) / uSide + 0.5) * uSide;                 // the copy of this cell nearest the player
         vec2 r = vec2(h1(cell), h1(cell + 91.7));
         vec2 root = (cell + r) * ${Grass.GAP};
-        float tall = texture2D(tMask, root / uMap).r;
-        if (root.x < 0.0 || root.y < 0.0 || root.x > uMap.x || root.y > uMap.y) tall = 1.0;
+        vec2 mk = texture2D(tMask, clamp(root / uMap, 0.0, 1.0)).rg;
+        vec2 past = max(-root, root - uMap);                               // (as the ground does: ground.ts)
+        mk = mix(mk, vec2(1.0, uBeyond), smoothstep(0.0, ${EDGE_EASE.toFixed(1)}, max(max(past.x, past.y), 0.0)));
+        float tall = mk.r, lush = smoothstep(0.5, 0.8, mk.g);
         float away = length(root - uAt) / (uSide * ${Grass.GAP} * 0.5);
         float patchy = 0.55 + 0.45 * sin(root.x * 0.55 + sin(root.y * 0.4) * 1.7) * cos(root.y * 0.47);
         float size = step(0.12, tall) * tall * (1.0 - smoothstep(0.72, 1.0, away)) * (0.085 + 0.13 * patchy * r.x);
@@ -292,7 +317,9 @@ export class Grass {
         transformed.y *= 1.0 - 0.6 * (1.0 - smoothstep(0.05, 0.42, near));
         transformed.xz += root;
         float dry = 0.5 + 0.5 * sin(root.x * 0.21 + 1.3 * sin(root.y * 0.17));
-        vGrass = mix(mix(vec3(0.055, 0.105, 0.018), vec3(0.10, 0.115, 0.03), dry), mix(vec3(0.19, 0.30, 0.055), vec3(0.36, 0.34, 0.11), dry), position.y) * (0.8 + 0.4 * r.y);`);
+        vec3 green = mix(mix(vec3(0.055, 0.105, 0.018), vec3(0.10, 0.115, 0.03), dry), mix(vec3(0.19, 0.30, 0.055), vec3(0.36, 0.34, 0.11), dry), position.y);
+        vec3 straw = mix(vec3(0.13, 0.105, 0.045), mix(vec3(0.50, 0.42, 0.20), vec3(0.40, 0.36, 0.15), dry), position.y); // dry-season grass
+        vGrass = mix(straw, green, lush) * (0.8 + 0.4 * r.y);`);
       shader.fragmentShader = `varying vec3 vGrass;\n${shader.fragmentShader}`
         .replace('#include <color_fragment>', 'diffuseColor.rgb = vGrass;')
         .replace('#include <normal_fragment_begin>', '#undef DOUBLE_SIDED\n#include <normal_fragment_begin>');
