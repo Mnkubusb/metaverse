@@ -12,10 +12,10 @@ export { releaseSignTextures, signTexture } from './signs';
 
 // Wall and roof colours per roof style (no roof texture: sheet metal) from the generator (a sandstone, b red tile, c dark, d white, e blue sheet).
 const CAMPUS_STYLE: Record<string, { wall: number; band: number; roof: number; roofTex: string | null }> = {
-  a: { wall: 0xe2cfa6, band: 0x9a5a3c, roof: 0xcbb78d, roofTex: 'concrete' },
+  a: { wall: 0xe2cfa6, band: 0x9a5a3c, roof: 0xcbb78d, roofTex: 'roofslab' },
   b: { wall: 0xefe2c6, band: 0x8f4634, roof: 0xff8f6b, roofTex: 'rooftiles' },
-  c: { wall: 0xddd6c4, band: 0x7d4a3a, roof: 0x8a8d8f, roofTex: 'concrete' },
-  d: { wall: 0xf4efe2, band: 0x93503a, roof: 0xe4e0d6, roofTex: 'concrete' },
+  c: { wall: 0xddd6c4, band: 0x7d4a3a, roof: 0xb4b2aa, roofTex: 'roofslab' },
+  d: { wall: 0xf4efe2, band: 0x93503a, roof: 0xe4e0d6, roofTex: 'roofslab' },
   e: { wall: 0xf0ebde, band: 0x7f8b99, roof: 0x526ea6, roofTex: null },
 };
 // Painted house fronts of an Indian town.
@@ -47,7 +47,7 @@ export function buildBuilding(f: SceneFeature, mats: Materials, door: SceneDoor 
   const look = (f.look && LOOKS[f.look]) || null;
   let style = f.house
     ? { wall: HOUSE_WALLS[Math.floor(hash2(seed, 7) * HOUSE_WALLS.length)]!, band: hash2(seed, 9) < 0.5 ? 0x8a5a44 : 0x6d7f8a,
-        roof: hash2(seed, 3) < 0.25 ? 0xff9a78 : 0xd8d4c8, roofTex: hash2(seed, 3) < 0.25 ? 'rooftiles' : 'concrete' }
+        roof: hash2(seed, 3) < 0.25 ? 0xff9a78 : 0xd8d4c8, roofTex: hash2(seed, 3) < 0.25 ? 'rooftiles' : 'roofslab' }
     : CAMPUS_STYLE[f.style ?? 'd'] ?? CAMPUS_STYLE.d!;
 
   if (look) style = { ...style, wall: look.wall, band: look.band };
@@ -126,15 +126,15 @@ export function buildBuilding(f: SceneFeature, mats: Materials, door: SceneDoor 
     mesh.receiveShadow = true;
     group.add(mesh);
   };
-  add(walls, mats.surface('plaster', { tint: style.wall, roughness: 0.92, normalScale: 0.6 }));
-  add(trim, mats.plain(style.band, { roughness: 0.85 }));
+  add(walls, mats.surface('paint', { tint: style.wall, bright: 1.45, roughness: 0.92, normalScale: 0.6, weather: 'wall' }));
+  add(trim, mats.plain(style.band, { roughness: 0.85, weather: 'trim' }));
   add(frames, mats.plain(f.house ? 0x5b4636 : 0xf3f1ea, { roughness: 0.7 }), false);
   add(glass, mats.glass(), false);
-  add(roof, style.roofTex === null ? sheetMetal(mats, style.roof) : mats.surface(style.roofTex, { tint: style.roof, roughness: 0.9 }));
+  add(roof, style.roofTex === null ? sheetMetal(mats, style.roof) : mats.surface(style.roofTex, { tint: style.roof, roughness: 0.9, weather: 'roof' }));
   add(dark, mats.plain(0x16181a, { roughness: 0.55 }));
   add(pipes, mats.plain(f.house ? 0x8d8f90 : 0xd9d2c2, { roughness: 0.5 }));
 
-  if (look) add(accent, mats.plain(look.accent, { roughness: 0.8 }));
+  if (look) add(accent, mats.plain(look.accent, { roughness: 0.8, weather: 'trim' }));
 
   if (door) group.add(entrance(door, wallZ ?? door.y + 2, f.n ?? '', mats, style.wall, style.band, !!porch));
   else if (front) houseDoor(group, front, mats, seed);
@@ -162,7 +162,7 @@ function tank(b: MeshBuilder, cx: number, y: number, cz: number, r: number, h: n
   }
 }
 
-const sheetMetal = (mats: Materials, colour: number) => mats.plain(colour, { roughness: 0.42, metalness: 0.25 });
+const sheetMetal = (mats: Materials, colour: number) => mats.plain(colour, { roughness: 0.5, metalness: 0.25, weather: 'roof' });
 
 /** A shed: a low sheet roof on posts, open all round. */
 export function buildShelter(f: SceneFeature, mats: Materials): BuiltBuilding | null {

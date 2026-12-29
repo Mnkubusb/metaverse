@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { addPatch, clonePatched, inject } from './patch';
 import { cutAcross, flowDirection } from './flow';
 import { FlatBuilder, MeshBuilder, Pt, hash2, offsetRing, openRing, signedArea } from './geometry';
 import type { Landmarks } from './landmarks';
@@ -90,18 +91,19 @@ export function groundOpening(bodies: Body[], width: number, height: number) {
 
 /** A copy of a ground material with that opening in it. */
 export function withOpening(base: THREE.MeshStandardMaterial, t: THREE.Texture, width: number, height: number) {
-  const m = base.clone();
-  m.onBeforeCompile = (shader) => {
-    shader.uniforms.tOpen = { value: t };
-    shader.uniforms.uMapSize = { value: new THREE.Vector2(width, height) };
-    shader.vertexShader = shader.vertexShader.replace('void main() {', 'varying vec2 vTile;\nvoid main() {\nvTile = position.xz;');
-    shader.fragmentShader = shader.fragmentShader.replace('void main() {', `uniform sampler2D tOpen; uniform vec2 uMapSize; varying vec2 vTile;
-      void main() {
-        vec2 q = vTile / uMapSize;
-        if (q.x > 0.0 && q.y > 0.0 && q.x < 1.0 && q.y < 1.0 && texture2D(tOpen, q).r > 0.5) discard;`);
-  };
-  m.customProgramCacheKey = () => 'openGround';
-  return m;
+  // (a copy that keeps what the ground's own shader does: ground.ts)
+  return addPatch(clonePatched(base), {
+    key: 'openGround',
+    apply(shader) {
+      shader.uniforms.tOpen = { value: t };
+      shader.uniforms.uMapSize = { value: new THREE.Vector2(width, height) };
+      shader.vertexShader = inject(shader.vertexShader, 'void main() {', () => 'varying vec2 vTile;\nvoid main() {\nvTile = position.xz;');
+      shader.fragmentShader = inject(shader.fragmentShader, 'void main() {', () => `uniform sampler2D tOpen; uniform vec2 uMapSize; varying vec2 vTile;
+        void main() {
+          vec2 q = vTile / uMapSize;
+          if (q.x > 0.0 && q.y > 0.0 && q.x < 1.0 && q.y < 1.0 && texture2D(tOpen, q).r > 0.5) discard;`);
+    },
+  });
 }
 
 /** Bed, banks and steps: seen through moving water, with the sun's rays gathered into bright nets on them. */

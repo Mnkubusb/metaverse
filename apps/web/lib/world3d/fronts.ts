@@ -150,7 +150,7 @@ export function domeTower(xc: number, wallZ: number, rings: Pt[][], roof: number
   const dome = new THREE.SphereGeometry(1.05, 24, 8, 0, Math.PI * 2, 0, Math.PI / 2);
   cap.add(dome, new THREE.Matrix4().makeScale(1, 0.8, Math.min(1, deep / 2)).setPosition(xc, top + 0.14, (z0 + z1) / 2));
   dome.dispose();
-  mesh(g, walls, mats.surface('plaster', { tint: wall, roughness: 0.92, normalScale: 0.6 }));
+  mesh(g, walls, mats.surface('paint', { tint: wall, bright: 1.45, roughness: 0.92, normalScale: 0.6, weather: 'wall' }));
   mesh(g, dark, mats.plain(0x23262a, { roughness: 0.3 }), false);
   mesh(g, edge, mats.plain(RED, { roughness: 0.8 }));
   mesh(g, cap, mats.surface('concrete', { tint: 0xe9e5da, roughness: 0.9 }));

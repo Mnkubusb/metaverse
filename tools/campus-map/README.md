@@ -20,6 +20,14 @@ python3 tools/campus-map/fetch_osm.py   # overwrites osm/gec-bilaspur.osm.json
 Improve the campus on https://www.openstreetmap.org first (building outlines,
 `name=` tags, `highway=service` roads) — the generator only draws what OSM has.
 
+```bash
+uv run --with pillow python tools/campus-map/trace_cover.py   # overwrites osm/ground-cover.png, then run generate.py
+```
+
+The 3D view's ground (bare earth, dry grass or green) follows `osm/ground-cover.png`, a coarse grid
+read off Esri World Imagery (`campusmap/cover.py`). It only changes the 3D scene file, never the map.
+Run it again if the map's bounding box changes: the generator refuses a grid of the wrong size.
+
 ## Correct it by hand
 
 `campusmap/corrections.py`, checked against satellite imagery: `TRACED` (sheds and paving no

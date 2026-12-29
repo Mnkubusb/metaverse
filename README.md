@@ -66,7 +66,7 @@ also at [metaverse-web-v2.vercel.app](https://metaverse-web-v2.vercel.app)
 - **Database**: PostgreSQL with Prisma ORM  
 - **Realtime**: WebSocket server (presence, movement, chat) + peer-to-peer WebRTC (voice/video)  
 - **Assets**: Custom 32×32 pixel sprites (top-down RPG style); CC0 3D characters, props and textures
-  (Quaternius, ambientCG — see `apps/web/public/world3d/CREDITS.md`)
+  (Quaternius, ambientCG, Poly Haven — see `apps/web/public/world3d/CREDITS.md`)
 
 ---
 

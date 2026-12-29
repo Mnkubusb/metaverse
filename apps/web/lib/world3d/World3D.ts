@@ -270,6 +270,7 @@ export class World3D {
     this.planned = { world: this.world, key };
     this.shadowsStale = true;
     this.plan = plan;
+    this.mats.setDetail(plan.detail);
     if (!plan.post) this.film.release();
     this.clouds.steps = plan.clouds;
     if (this.grass) this.grass.side = plan.grass;

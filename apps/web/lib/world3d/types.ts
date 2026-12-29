@@ -27,6 +27,8 @@ export interface SceneData {
   features: SceneFeature[];
   props: SceneProp[];
   doors: SceneDoor[];
+  /** how green the ground is, read off a satellite picture: a grid of w x h cells (two tiles each), row by row, in base64 */
+  cover?: { w: number; h: number; d: string };
   /** outdoor placements in the map the scene was made from (a space with a different count was edited) */
   placements?: number;
 }

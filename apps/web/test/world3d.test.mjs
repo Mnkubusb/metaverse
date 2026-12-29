@@ -13,7 +13,7 @@ const root = path.join(here, "..", "..", "..");
 const lib = path.join(here, "..", "lib");
 const outDir = mkdtempSync(path.join(tmpdir(), "world3d-test-"));
 const entry = path.join(outDir, "entry.ts"), out = path.join(outDir, "world3d.mjs");
-const PURE = ["cutouts", "plan", "mask", "flow", "sdf", "branches", "temple", "walkers", "landmarks", "water", "foliage", "stonework", "lanterns", "light", "materials", "clouds", "post", "geometry", "facade", "looks", "buildings", "vehicles", "models", "street", "lamps", "grade", "mirror", "World3D", "scene", "interior", "softShadows", "index"];
+const PURE = ["cutouts", "plan", "mask", "flow", "sdf", "branches", "temple", "walkers", "landmarks", "water", "foliage", "stonework", "lanterns", "light", "materials", "clouds", "post", "geometry", "facade", "looks", "buildings", "vehicles", "models", "street", "lamps", "grade", "mirror", "World3D", "scene", "interior", "patch", "weather", "ground", "softShadows", "index"];
 let passed = 0, failed = 0;
 function check(name, fn) {
   try { fn(); passed++; console.log(`ok ${name}`); }
@@ -513,6 +513,11 @@ check("pbr: every surface texture the world names has its colour, relief and pac
   assert.ok(names.size >= 12, `${names.size}`);
   const have = new Set(readdirSync(texDir));
   for (const n of names) for (const kind of ["", "-n", "-orm"]) assert.ok(have.has(`${n}${kind}.jpg`), `${n}${kind}.jpg`);
+  // pictures asked for one at a time (the ground's), by their whole name
+  const single = new Set();
+  for (const f of readdirSync(path.join(lib, "world3d"))) for (const [, n] of readFileSync(path.join(lib, "world3d", f), "utf8").matchAll(/\.texture\('([\w-]+)'/g)) single.add(n);
+  assert.ok(single.has("earth") && single.has("drygrass-n") && single.size >= 8, `${[...single]}`);
+  for (const n of single) assert.ok(have.has(`${n}.jpg`), `${n}.jpg`);
 });
 check("pbr: a surface shines and shades by its map, at the average shine it was asked for", () => {
   const { mats } = slowMats(), s = mats.surface("wood", { roughness: 0.45 });
@@ -826,7 +831,7 @@ check("mirror: a shadow map that is due is still drawn, by the main picture and 
 /** World3D without a graphics card: just enough of it to follow its decisions. */
 const world = (over) => Object.assign(Object.create(m.World3D.prototype), {
   quality: 2, hdr: true, indoors: false, night: false, pitchOverride: null, plan: m.effectPlan({ quality: 0, indoors: true, night: false }), planned: null, data: null, people: new Map(), shownAll: [], ghosted: new Set(),
-  world: { lamps: [[0, 0]], group: new m.THREE.Group(), dispose() {} }, scene: new m.THREE.Scene(), film: { release() {} }, clouds: {}, grass: null, lamps: new m.LampLights(), mirror: new m.WaterMirror(), sun: new m.THREE.DirectionalLight(), renderer: { capabilities: { maxTextureSize: 4096 } }, ...over });
+  mats: { setDetail() {} }, world: { lamps: [[0, 0]], group: new m.THREE.Group(), dispose() {} }, scene: new m.THREE.Scene(), film: { release() {} }, clouds: {}, grass: null, lamps: new m.LampLights(), mirror: new m.WaterMirror(), sun: new m.THREE.DirectionalLight(), renderer: { capabilities: { maxTextureSize: 4096 } }, ...over });
 check("dusk and dawn reach the lamps at every quality, and never change which shaders are needed", () => {
   for (const quality of [0, 1, 2]) for (const hdr of [true, false]) for (const first of [false, true]) {
     const w = world({ quality, hdr, night: first }), seen = [];
@@ -1268,6 +1273,531 @@ check("garden fence: railing and hedge all round, with an opening at the gate an
   check("a scene file that stalls gives the 2D view", () => { assert.equal(got.stalled, null); assert.equal(got.stalledBody, null); });
   check("a scene file that comes is used, unless the space differs from it", () => { assert.equal(got.fine?.width, 120); assert.equal(got.edited, null); assert.equal(got.resized, null); assert.ok(seen.every((i) => i?.signal)); });
 }
+
+// ------------------------------------------------------------ a worn, dry campus: ground cover, weathering, leaves
+const b64 = (cells) => Buffer.from(Uint8Array.from(cells)).toString("base64");
+const coverOf = (w, h, at) => ({ w, h, d: b64(Array.from({ length: w * h }, (_, i) => at(i % w, Math.floor(i / w)))) });
+const stdShader = () => ({ uniforms: {}, vertexShader: m.THREE.ShaderLib.standard.vertexShader, fragmentShader: m.THREE.ShaderLib.standard.fragmentShader });
+const quiet = (fn) => { const w = console.warn, said = []; console.warn = (...a) => said.push(a.join(" ")); try { return [fn(), said]; } finally { console.warn = w; } };
+check("cover: a place with none is grass all over, and nothing is said about it", () => {
+  const [k, said] = quiet(() => m.groundMask(blank({ features: [{ k: "road", p: [[0, 5], [20, 5]], w: 2 }, { k: "dirt", p: box(12, 6, 16, 9) }] })));
+  assert.deepEqual(said, []);
+  assert.equal(k.cover.length, k.w * k.h);
+  assert.ok(k.cover.every((v) => v === 255));
+  assert.equal(k.grass[1 * k.w + 3], 255);
+});
+check("cover: the grid is spread smoothly over the map, west staying west and north north", () => {
+  const k = m.groundMask(blank({ width: 20, height: 10, cover: coverOf(10, 5, (x, y) => (x < 5 ? 0 : 250)) }));
+  const at = (x, y) => k.cover[Math.floor(y * k.res) * k.w + Math.floor(x * k.res)];
+  assert.ok(at(2, 5) <= 5 && at(17, 5) >= 245, `${at(2, 5)} ${at(17, 5)}`);
+  assert.ok(at(10, 5) > 60 && at(10, 5) < 190, `between the two: ${at(10, 5)}`);
+  // a steady ramp stays a steady ramp: each cell's middle keeps its own value, and it rises evenly between
+  for (const [name, ramp] of [["across", m.groundMask(blank({ width: 20, height: 10, cover: coverOf(10, 5, (x) => x * 25) }))], ["down", m.groundMask(blank({ width: 20, height: 10, cover: coverOf(10, 5, (x, y) => y * 50) }))]]) {
+    const along = name === "across" ? Array.from({ length: ramp.w }, (_, c) => ramp.cover[Math.floor(ramp.h / 2) * ramp.w + c]) : Array.from({ length: ramp.h }, (_, r) => ramp.cover[r * ramp.w + Math.floor(ramp.w / 2)]);
+    const perCell = (name === "across" ? 25 : 50) / (2 * ramp.res);
+    for (let i = 1; i < along.length; i++) assert.ok(along[i] >= along[i - 1] && along[i] - along[i - 1] <= perCell + 1.01, `${name} ${i}: ${along[i - 1]} then ${along[i]}`);
+    assert.ok(Math.abs(along[Math.floor(2.5 * 2 * ramp.res)] - (name === "across" ? 50 : 100)) <= perCell + 1, `${name}: ${along}`);
+  }
+  const n = m.groundMask(blank({ width: 20, height: 10, cover: coverOf(10, 5, (x, y) => (y < 2 ? 250 : 0)) }));
+  assert.ok(n.cover[1 * n.w + 20] >= 245 && n.cover[18 * n.w + 20] <= 5);
+});
+check("cover: no blades of grass on bare earth, short ones on dry ground, full ones where it is green", () => {
+  for (const [v, lo, hi] of [[0, 0, 0], [40, 0, 0], [105, 40, 200], [255, 255, 255]]) {
+    const k = m.groundMask(blank({ cover: coverOf(10, 5, () => v) })), g = k.grass[5 * k.w + 9];
+    assert.ok(g >= lo && g <= hi, `cover ${v}: grass ${g}`);
+  }
+  const lawn = m.groundMask(blank({ cover: coverOf(10, 5, () => 0), features: [{ k: "lawn", p: box(2, 2, 8, 8) }] }));
+  assert.ok(lawn.grass[10 * lawn.w + 10] > 0 && lawn.cover[10 * lawn.w + 10] >= 140 && lawn.cover[1 * lawn.w + 1] === 0, "a tended lawn has grass whatever the picture says");
+  // a garden is kept green right up to the road beside it (nobody treads its edge bare), though no blades stand on the verge
+  const kept = m.groundMask(blank({ cover: coverOf(10, 5, () => 255), features: [{ k: "road", p: [[0, 5], [20, 5]], w: 2 }, { k: "lawn", p: box(2, 6, 12, 9) }] }));
+  const verge = Math.floor(6.5 * kept.res) * kept.w + Math.floor(7 * kept.res), open = Math.floor(6.5 * kept.res) * kept.w + Math.floor(16 * kept.res);
+  assert.deepEqual([kept.cover[verge], kept.grass[verge], kept.cover[open] <= 40], [150, 0, true]);
+});
+check("cover: a road wears the ground bare beside it, a little way and no further", () => {
+  const k = m.groundMask(blank({ width: 30, height: 30, cover: coverOf(15, 15, () => 255), features: [{ k: "road", p: [[0, 15], [30, 15]], w: 2 }, { k: "trail", p: [[15, 0], [15, 8]], w: 1 }] }));
+  const at = (x, y) => k.cover[Math.floor(y * k.res) * k.w + Math.floor(x * k.res)];
+  assert.ok(at(10, 15) <= 40 && at(10, 16.6) <= 40 && at(10, 13.4) <= 40, "the verges");
+  assert.ok(at(10, 19) === 255 && at(10, 11) === 255, "the grass beyond");
+  assert.ok(at(15, 4) <= 40 && at(18, 4) === 255, "a footpath");
+  const blades = (x, y) => k.grass[Math.floor(y * k.res) * k.w + Math.floor(x * k.res)];
+  assert.ok(at(15.7, 4) <= 40 && blades(15.7, 4) === 0 && blades(18, 4) === 255, "no blades of grass stand on the worn strip beside a footpath");
+  assert.ok(blades(10, 16.7) === 0 && blades(10, 19) === 255, "nor on a road's verge");
+  const yard = m.groundMask(blank({ width: 30, height: 30, cover: coverOf(15, 15, () => 255), features: [{ k: "dirt", p: box(10, 10, 20, 20) }] }));
+  assert.ok(yard.cover[Math.floor(15 * yard.res) * yard.w + Math.floor(15 * yard.res)] === 0 && yard.cover[Math.floor(25 * yard.res) * yard.w + Math.floor(25 * yard.res)] === 255, "a yard of beaten earth is bare, whatever the picture says");
+});
+check("cover: bare earth is open ground to walk on: a traced cover moves none of the passers-by", () => {
+  const base = blank({ width: 60, height: 60, spawn: [30, 30], features: [{ k: "road", w: 3, p: [[5, 30], [55, 30]] }, { k: "building", p: [...box(20, 10, 30, 20), [20, 10]] }] }), plain = m.planWalkers(base, 8);
+  assert.ok(plain.length > 0);
+  for (const v of [0, 60, 105, 255]) assert.deepEqual(m.planWalkers({ ...base, cover: coverOf(30, 30, () => v) }, 8), plain, `cover ${v}`);
+  const campus = scene("gec-bilaspur-campus");
+  assert.ok(campus.cover && m.planWalkers(campus, 8).length === 8);
+  assert.deepEqual(m.planWalkers(campus, 8), m.planWalkers({ ...campus, cover: undefined }, 8), "the campus's strollers are where they were");
+  const [, said] = quiet(() => m.planWalkers({ ...base, cover: { w: 3, h: 3, d: "x" } }, 8));
+  assert.deepEqual(said, [], "(and a damaged cover is reported once, by the ground, not again for each look at the obstacles)");
+});
+check("cover: one that is damaged, the wrong size or not a grid is ignored", () => {
+  for (const bad of [{ w: 10, h: 5, d: b64([1, 2, 3]) }, { w: 10, h: 5, d: "%%%" }, { w: 0, h: 0, d: "" }, { w: -2, h: 5, d: b64(new Array(10).fill(0)) }, { w: 10.5, h: 5, d: "" }, "x", 7, { w: 10, h: 5 }, { w: 1e5, h: 1e5, d: "" }, coverOf(5, 5, () => 0), coverOf(11, 5, () => 0), coverOf(10, 6, () => 0)]) {
+    const [k, said] = quiet(() => m.groundMask(blank({ cover: bad })));
+    assert.ok(said.length === 1 && /cover/.test(said[0]), `it says so, once: ${said}`);
+    assert.ok(k.cover.every((v) => v === 255) && !k.traced && k.beyond === 1, JSON.stringify(bad).slice(0, 40));
+    assert.ok(k.grass.every((v) => v === 255));
+  }
+});
+check("cover: the campus has bare, dry and green ground; the other places carry none", () => {
+  for (const s of scenes) {
+    const k = m.groundMask(s), share = (ok) => k.cover.reduce((n, v) => n + (ok(v) ? 1 : 0), 0) / k.cover.length;
+    if (s.id === "gec-bilaspur-campus") { assert.ok(share((v) => v <= 60) > 0.05 && share((v) => v >= 200) > 0.08 && share((v) => v > 60 && v < 200) > 0.2); assert.equal(s.cover.w, Math.ceil(s.width / 2)); }
+    else assert.ok(!s.cover && share((v) => v === 255) > 0.95, s.id);
+  }
+});
+check("patches: shader changes stack, each named in the program's key, and a copy keeps them all", () => {
+  const base = new m.THREE.MeshStandardMaterial(), order = [];
+  assert.equal(m.addPatch(base, { key: "a", apply: (s) => { order.push("a"); s.fragmentShader += "A"; } }), base);
+  m.addPatch(base, { key: "b", apply: (s) => { order.push("b"); s.fragmentShader += "B"; } });
+  const sh = { uniforms: {}, vertexShader: "", fragmentShader: "" };
+  base.onBeforeCompile(sh);
+  assert.deepEqual([order, sh.fragmentShader, base.customProgramCacheKey()], [["a", "b"], "AB", "a|b"]);
+  const twin = m.clonePatched(base), sh2 = { uniforms: {}, vertexShader: "", fragmentShader: "" };
+  twin.onBeforeCompile(sh2);
+  assert.ok(twin !== base && sh2.fragmentShader === "AB" && twin.customProgramCacheKey() === "a|b");
+  m.addPatch(twin, { key: "c", apply() {} });
+  assert.equal(base.customProgramCacheKey(), "a|b"); // (the copy's later changes are its own)
+  const plain = new m.THREE.MeshStandardMaterial(), copy = m.clonePatched(plain);
+  assert.ok(copy !== plain && copy.customProgramCacheKey() === plain.customProgramCacheKey());
+});
+check("patches: code goes in at its place in three's shader, and a place that is gone leaves the shader whole", () => {
+  assert.equal(m.inject("a X b", "X", (at) => `${at}!`), "a X! b");
+  const [same, said] = quiet(() => m.inject("a b", "X", () => "no"));
+  assert.equal(same, "a b");
+  assert.ok(said.length === 1 && /X/.test(said[0]));
+});
+check("patches: a change that cannot find one of its places is left out whole, and the others on the material still go in", () => {
+  const mat = new m.THREE.MeshStandardMaterial();
+  m.addPatch(mat, { key: "first", apply: (sh) => { sh.fragmentShader = m.inject(sh.fragmentShader, "void main() {", (at) => `${at} /*first*/`); } });
+  // (its second half would use what its first half declares: half of it is worse than none)
+  m.addPatch(mat, { key: "half", apply: (sh) => { sh.uniforms.uHalf = { value: 1 }; sh.uniforms.uKept = { value: "taken over" }; sh.vertexShader = m.inject(sh.vertexShader, "void main() {", (at) => `float half_;\n${at}`); sh.fragmentShader = m.inject(sh.fragmentShader, "void main() {", (at) => `float halfDeclared_;\n${at}`); sh.fragmentShader = m.inject(sh.fragmentShader, "#include <a_place_three_dropped>", (at) => `${at} half_;`); } });
+  m.addPatch(mat, { key: "last", apply: (sh) => { sh.uniforms.uLast = { value: 2 }; sh.fragmentShader = m.inject(sh.fragmentShader, "void main() {", (at) => `${at} /*last*/`); } });
+  const sh = stdShader(), kept = { value: "as it was" }; sh.uniforms.uKept = kept;
+  const [, said] = quiet(() => mat.onBeforeCompile(sh));
+  assert.equal(sh.uniforms.uKept, kept, "a number it took over is given back");
+  assert.ok(!sh.fragmentShader.includes("halfDeclared_"), "the parts that did go in come out again, in the fragment shader too");
+  assert.equal(said.length, 2, `${said}`); assert.ok(/a_place_three_dropped/.test(said[0]) && /half/.test(said[1]), `${said}`);
+  assert.equal(sh.vertexShader, m.THREE.ShaderLib.standard.vertexShader);
+  assert.ok(!("uHalf" in sh.uniforms) && sh.uniforms.uLast.value === 2);
+  assert.ok(sh.fragmentShader.includes("/*first*/") && sh.fragmentShader.includes("/*last*/") && !sh.fragmentShader.includes("half_"));
+});
+// No WebGL here, so a shader can't be compiled: this reads the text a change adds to three's shader and
+// checks the first things a compiler would refuse (a name declared nowhere, a bracket or #if left
+// open, a function that hands nothing back). It is not a compiler: it does not follow which block a
+// name is declared in (the ground's and the weathering's own checks pin that), nor types.
+const GLSL = new Set(("float int bool void vec2 vec3 vec4 mat2 mat3 mat4 sampler2D uniform varying attribute const in out inout if else for return discard true false " +
+  "abs sign floor ceil fract mod min max clamp mix step smoothstep length distance dot cross normalize pow exp log sqrt sin cos atan texture2D " +
+  // three's own names that the changes read or write
+  "diffuseColor roughnessFactor normal transformed objectNormal modelMatrix instanceMatrix tbn vMapUv vColor vUv position gl_FragCoord gl_Position gl_InstanceID " +
+  "USE_INSTANCING USE_NORMALMAP_TANGENTSPACE USE_COLOR").split(" "));
+function glslFaults(stock, patched) {
+  const faults = [], lines = patched.split("\n"), own = lines.filter((l) => !stock.includes(l.trim()) || !l.trim()).join("\n");
+  const code = patched.replace(/\/\/[^\n]*/g, "").replace(/\/\*[\s\S]*?\*\//g, ""), mine = own.replace(/\/\/[^\n]*/g, "").replace(/\/\*[\s\S]*?\*\//g, "");
+  for (const [open, close] of ["()", "{}", "[]"]) if (code.split(open).length !== code.split(close).length) faults.push(`${open}${close} not balanced`);
+  if ((code.match(/^\s*#if/gm) ?? []).length !== (code.match(/^\s*#endif/gm) ?? []).length) faults.push("#if without #endif");
+  const declared = new Set();
+  for (const d of code.matchAll(/(?=\b(?:void|float|int|bool|vec[234]|mat[234]|sampler2D)\s+([^;{]*))/g)) {
+    let depth = 0, piece = "";
+    for (const ch of d[1] + ",") {
+      if (ch === "(") depth++; else if (ch === ")") depth--;
+      if ((ch === "," && depth <= 0) || depth < 0) { const name = /^\s*([A-Za-z_]\w*)/.exec(piece); if (name) declared.add(name[1]); piece = ""; if (depth < 0) break; } else piece += ch;
+    }
+  }
+  const body = mine.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n").replace(/\.\s*[A-Za-z_]\w*/g, "");
+  for (const [name] of body.matchAll(/\b[A-Za-z_]\w*\b/g)) if (!GLSL.has(name) && !declared.has(name) && !faults.includes(`${name} is not declared`)) faults.push(`${name} is not declared`);
+  for (const fn of mine.matchAll(/\b(?:float|vec[234])\s+(\w+)\s*\([^)]*\)\s*\{/g)) {
+    let depth = 1, i = fn.index + fn[0].length; const from = i;
+    while (depth && i < mine.length) { if (mine[i] === "{") depth++; else if (mine[i] === "}") depth--; i++; }
+    if (!/\breturn\b/.test(mine.slice(from, i))) faults.push(`${fn[1]}() returns nothing`);
+  }
+  return faults;
+}
+const patchedShaders = () => {
+  const { mats } = slowMats(), out = [], run = (name, mat) => { const sh = stdShader(); quiet(() => mat.onBeforeCompile(sh)); out.push([name, sh]); };
+  const cover = coverOf(10, 5, (x) => x * 25), mask = m.groundMask(blank({ cover })), g = m.groundMaterial(mats, mask, 20, 10), grass = new m.Grass(mask);
+  run("ground", g.material); run("ground with a pond cut out", m.withOpening(g.material, new m.THREE.Texture(), 20, 10)); run("grass", grass.mesh.material);
+  run("worn road", m.crumbling(mats.surface("tarmac", { polygonOffset: 4 }).clone()));
+  for (const kind of ["wall", "trim", "roof"]) run(`weathered ${kind}`, m.weathered(new m.THREE.MeshStandardMaterial(), kind));
+  g.dispose(); grass.dispose();
+  return out;
+};
+check("shaders: what each change adds to three's shader has its brackets and #ifs closed, every name declared somewhere, and functions that hand back a value", () => {
+  const std = m.THREE.ShaderLib.standard, seen = patchedShaders();
+  assert.equal(seen.length, 7);
+  for (const [name, sh] of seen) {
+    assert.ok(sh.fragmentShader !== std.fragmentShader, `${name}: changed`);
+    const v = glslFaults(std.vertexShader, sh.vertexShader), f = glslFaults(std.fragmentShader, sh.fragmentShader);
+    assert.deepEqual(v, [], `${name} (vertex): ${v.join("; ")}`);
+    assert.deepEqual(f, [], `${name} (fragment): ${f.join("; ")}`);
+  }
+  // and the check itself can see each kind of fault
+  const ok = "void main() {\n#ifdef A\nfloat a = 1.0, b = fract(a);\n#endif\n}\nfloat f(vec2 p) { return p.x; }";
+  assert.deepEqual(glslFaults("", ok), []);
+  const sees = (broken, fault) => assert.ok(glslFaults("", broken).includes(fault), `${fault}: ${glslFaults("", broken)}`);
+  sees(ok.replace("float a = 1.0, b", "float b"), "a is not declared");
+  sees(ok.replace(", b = fract(a)", "") + "\nvoid g() { b = 2.0; }", "b is not declared");
+  sees(ok.replace("#endif\n", ""), "#if without #endif");
+  sees(ok.replace("fract(a)", "fract(a"), "() not balanced");
+  sees(ok.replace("return p.x;", "p.x;"), "f() returns nothing");
+  sees(ok.replace("float f(vec2 p)", "float f(vec2 q)"), "p is not declared");
+});
+check("weather: walls, bands and roofs get streaks, damp and stains written into three's own shader", () => {
+  for (const kind of ["wall", "trim", "roof"]) {
+    const mat = m.weathered(new m.THREE.MeshStandardMaterial(), kind), sh = stdShader();
+    const [, said] = quiet(() => mat.onBeforeCompile(sh));
+    assert.deepEqual(said, [], `${kind}: every place found`);
+    assert.ok(/varying vec3 vWeatherAt/.test(sh.vertexShader) && /vWeatherAt = /.test(sh.vertexShader), kind);
+    assert.ok(/weatherNoise\(/.test(sh.fragmentShader) && /wGrime/.test(sh.fragmentShader), kind);
+    // worked out from where the point is in the world, so copies of one mesh and turned walls are each worn their own way
+    assert.ok(/#ifdef USE_INSTANCING\s+weatherAt = instanceMatrix \* weatherAt;\s+weatherUp = mat3\(instanceMatrix\) \* weatherUp;\s+#endif/.test(sh.vertexShader), kind);
+    assert.ok(sh.vertexShader.includes("vWeatherAt = (modelMatrix * weatherAt).xyz;") && sh.vertexShader.includes("vWeatherUp = normalize(mat3(modelMatrix) * weatherUp);"), kind);
+    assert.ok(/vec3 wp = vWeatherAt;/.test(sh.fragmentShader) && /smoothstep\(0\.55, 0\.9, vWeatherUp\.y\)/.test(sh.fragmentShader), kind);
+    assert.ok(sh.fragmentShader.indexOf("wGrime =") < sh.fragmentShader.indexOf("roughnessFactor = min"), "grime is worked out before it roughens");
+    // the wear reaches the colour that is lit: streaks and damp on what stands, stains on what lies flat, all darkening it
+    const fs = sh.fragmentShader, order = ["vec3 c = diffuseColor.rgb;", "wGrime = mix(onWall, onRoof, flat_);", "c = mix(c, c * vec3(0.52, 0.47, 0.40), wGrime);", "diffuseColor.rgb = c;", "#include <roughnessmap_fragment>"].map((line) => fs.indexOf(line));
+    assert.ok(order.every((at) => at > 0) && order[1] < order[2] && order[0] < order[2] && order[2] < order[3] && order[3] < order[4], `${kind}: ${order}`);
+    assert.ok(/float onWall = clamp\(run \* [\d.]+ \+ foot \* [\d.]+ \+ \(blotch - 0\.45\) \* [\d.]+, 0\.0, 1\.0\);/.test(fs) && /float onRoof = clamp\(pool \* [\d.]+ \+ speck \* 0\.25 \+ \(blotch - 0\.45\) \* [\d.]+, 0\.0, 1\.0\);/.test(fs), kind);
+    // the grime is read again later (it roughens the surface), so it is declared outside the block the rest is worked out in
+    assert.ok(/float wGrime = 0\.0;\s*\{\s*vec3 wp = vWeatherAt;/.test(fs) && /diffuseColor\.rgb = c;\s*\}/.test(fs) && fs.split("float wGrime").length === 2, `${kind}: declared before the block opens, once`);
+    assert.ok(/float blotch = 0\.5, run = 0\.12, reach = 0\.3, pool = 0\.3, speck = 0\.0, bleach = 0\.4;\s*if \(uWeatherDetail > 0\.5\) \{/.test(fs), `${kind}: the even wear is set before the detail switch, so it is there when the switch is off`);
+    const fine = fs.split("if (uWeatherDetail > 0.5) {")[1].split("float foot =")[0];
+    for (const part of ["blotch", "run", "reach", "pool", "speck", "bleach"]) assert.ok(!new RegExp(`float[^;]*\\b${part}\\b`).test(fine), `${kind}: ${part} is not declared again inside the switch`);
+    for (const part of ["blotch", "float line", "reach", "pool", "speck", "bleach"]) assert.ok(new RegExp(`\\b${part} = [^;]*weatherNoise\\(`).test(fine), `${kind}: ${part} varies from place to place`);
+    assert.ok(/\brun = [^;]*\bline\b[^;]*\bunder\b[^;]*\bblotch\b/.test(fine), `${kind}: streaks run in lines, from under each floor's ledge`);
+    assert.ok(/c = mix\(c, vec3\(0\.075, 0\.085, 0\.06\), foot \* [\d.]+ \* 0\.55 \* smoothstep\(0\.35, 0\.75, blotch\) \* \(1\.0 - flat_\)\);/.test(fs), `${kind}: moss in the damp at the foot of a wall`);
+    assert.ok(/float fade = \(0\.3 \+ 0\.7 \* bleach\) \* [\d.]+ \* \(1\.0 - flat_\);/.test(fs) && /c = mix\(c, mix\(vec3\(dot\(c, vec3\(0\.299, 0\.587, 0\.114\)\)\), c, 0\.55\) \* 1\.06 \+ 0\.02, fade\);/.test(fs), `${kind}: the sun fades it`);
+    assert.equal(mat.customProgramCacheKey(), `weather:${kind}`);
+    // nothing is added twice, and three's own code is all still there
+    assert.equal(sh.fragmentShader.split("float weatherNoise(").length, 2);
+    for (const inc of ["#include <map_fragment>", "#include <roughnessmap_fragment>", "#include <lights_fragment_begin>"]) assert.ok(sh.fragmentShader.includes(inc), inc);
+  }
+  const wall = stdShader(), roof = stdShader();
+  m.weathered(new m.THREE.MeshStandardMaterial(), "wall").onBeforeCompile(wall); m.weathered(new m.THREE.MeshStandardMaterial(), "roof").onBeforeCompile(roof);
+  assert.notEqual(wall.fragmentShader, roof.fragmentShader);
+  assert.ok(wall.fragmentShader.includes(m.STOREY.toFixed(3)), "streaks start under each floor's ledge");
+});
+check("weather: the materials store hands out worn surfaces only where asked, and their ghosts stay worn", () => {
+  const { mats } = slowMats();
+  const worn = mats.surface("paint", { tint: 0xffeedd, weather: "wall" }), clean = mats.surface("paint", { tint: 0xffeedd });
+  assert.notEqual(worn, clean);
+  assert.equal(worn.customProgramCacheKey(), "weather:wall");
+  assert.equal(mats.surface("paint", { tint: 0xffeedd, weather: "wall" }), worn);
+  assert.notEqual(clean.customProgramCacheKey(), "weather:wall");
+  const band = mats.plain(0xaa3322, { weather: "trim" });
+  assert.equal(band.customProgramCacheKey(), "weather:trim");
+  assert.notEqual(mats.plain(0xaa3322), band);
+  const ghost = mats.ghost(worn), sh = stdShader();
+  ghost.onBeforeCompile(sh);
+  assert.ok(ghost.transparent && ghost.customProgramCacheKey() === "weather:wall" && /wGrime/.test(sh.fragmentShader));
+  assert.equal(mats.glass().customProgramCacheKey(), new m.THREE.MeshStandardMaterial().customProgramCacheKey(), "glass stays clean");
+});
+check("weather: college buildings are worn (walls, bands, roof slab); what glows or is glass is not", () => {
+  const { mats } = slowMats(), b = m.buildBuilding({ k: "building", n: "X", style: "d", floors: 2, look: "ledges", p: [...box(0, 0, 18, 6), [0, 0]] }, mats, { n: "X", x: 8, y: 4 });
+  const keys = new Map();
+  b.group.traverse((o) => { if (o.isMesh) keys.set(o.material.customProgramCacheKey(), (keys.get(o.material.customProgramCacheKey()) ?? 0) + 1); });
+  for (const k of ["weather:wall", "weather:trim", "weather:roof"]) assert.ok(keys.get(k) >= 1, `${k}: ${[...keys.keys()].map((s) => s.slice(0, 20))}`);
+  b.group.traverse((o) => { if (o.isMesh && (o.material === mats.glass() || o.material.emissiveMap)) assert.ok(!o.material.customProgramCacheKey().startsWith("weather")); });
+  const meshes = (g) => { const out = []; g.traverse((o) => { if (o.isMesh) out.push(o.material); }); return out; };
+  // flat concrete roofs are a weathered slab; a tiled one keeps its tiles
+  for (const [style, roof] of [["a", "roofslab"], ["b", "rooftiles"], ["c", "roofslab"], ["d", "roofslab"]]) {
+    const tops = meshes(m.buildBuilding({ k: "building", n: "X", style, floors: 2, p: [...box(0, 0, 18, 6), [0, 0]] }, mats, { n: "X", x: 8, y: 4 }).group).filter((x) => x.customProgramCacheKey() === "weather:roof");
+    assert.ok(tops.length >= 1 && tops.every((x) => x.map?.name === roof), `style ${style}: ${tops.map((x) => x.map?.name)}`);
+    assert.ok(tops.some((x) => x.color.getHex() === { a: 0xcbb78d, b: 0xff8f6b, c: 0xb4b2aa, d: 0xe4e0d6 }[style]), `style ${style}: ${tops.map((x) => x.color.getHexString())}`);
+  }
+  // the red accent of a look, a tin roof, and the domed tower over a porch are worn like the rest
+  const accents = meshes(m.buildBuilding(site({ look: "porch" }), mats, { n: "X", x: 8, y: 4 }).group).filter((x) => !x.map && x.color.getHex() === 0xb03a30);
+  assert.ok(accents.length >= 1 && accents.every((x) => x.customProgramCacheKey() === "weather:trim"), "the porch's red");
+  const tin = meshes(m.buildBuilding({ k: "building", n: "X", style: "e", floors: 1, p: [...box(0, 0, 18, 6), [0, 0]] }, mats, { n: "X", x: 8, y: 4 }).group).filter((x) => !x.map && x.metalness === 0.25);
+  assert.ok(tin.length >= 1 && tin.every((x) => x.customProgramCacheKey() === "weather:roof"), "a sheet-metal roof");
+  const painted = (look) => meshes(m.buildBuilding(site({ look }), mats, { n: "X", x: 8, y: 4 }).group).filter((x) => x.map?.name === "paint");
+  assert.ok(painted("porch").length > painted(undefined).length, "the tower is painted wall");
+  assert.ok(painted("porch").every((x) => x.customProgramCacheKey() === "weather:wall"));
+});
+check("detail: only the lowest quality step gives up the fine detail, whatever else the machine can do", () => {
+  for (const hdr of [true, false]) for (const indoors of [false, true]) for (const night of [false, true]) {
+    assert.equal(m.effectPlan({ quality: 0, indoors, night, hdr }).detail, false, `q0 ${hdr} ${indoors}`);
+    for (const quality of [1, 2]) assert.equal(m.effectPlan({ quality, indoors, night, hdr }).detail, true, `q${quality} ${hdr} ${indoors}`);
+  }
+});
+/** Where in a shader's main() something first appears. */
+const inMain = (src, what) => { const at = src.indexOf("void main() {"), i = src.indexOf(what, at); return i < 0 ? -1 : i; };
+check("detail: weathering is switched by a number the materials store shares out, without new shaders", () => {
+  const { mats } = slowMats(), worn = mats.surface("paint", { weather: "wall" }), band = mats.plain(0xaa3322, { weather: "trim" }), sh = stdShader(), sh2 = stdShader(), sh3 = stdShader();
+  assert.equal(mats.detail.value, 1);
+  worn.onBeforeCompile(sh); band.onBeforeCompile(sh2); mats.ghost(worn).onBeforeCompile(sh3);
+  for (const s of [sh, sh2, sh3]) assert.equal(s.uniforms.uWeatherDetail, mats.detail, "one number for every worn material and its see-through twin");
+  const f = sh.fragmentShader, gate = inMain(f, "if (uWeatherDetail > 0.5)");
+  assert.ok(/uniform float uWeatherDetail;/.test(f) && gate > 0);
+  assert.ok(inMain(f, "float wGrime = 0.0;") < gate && gate < inMain(f, "weatherNoise("), "the noise is only worked out behind the switch; the grime it leaves is always defined");
+  const key = worn.customProgramCacheKey();
+  mats.setDetail(false); assert.equal(sh.uniforms.uWeatherDetail.value, 0);
+  mats.setDetail(true); assert.equal(sh3.uniforms.uWeatherDetail.value, 1);
+  assert.equal(worn.customProgramCacheKey(), key);
+  // on its own (no store), a worn material is simply detailed
+  const lone = m.weathered(new m.THREE.MeshStandardMaterial(), "roof"), sh4 = stdShader(); lone.onBeforeCompile(sh4);
+  assert.equal(sh4.uniforms.uWeatherDetail.value, 1); assert.notEqual(sh4.uniforms.uWeatherDetail, mats.detail);
+  // another world's store is not touched
+  const other = slowMats().mats; mats.setDetail(false); assert.equal(other.detail.value, 1);
+});
+check("detail: the ground keeps its cover and both grasses without it, and drops the patchy noise and relief", () => {
+  const { mats } = slowMats(), g = m.groundMaterial(mats, m.groundMask(blank({ cover: coverOf(10, 5, (x) => x * 25) })), 20, 10), sh = stdShader();
+  g.material.onBeforeCompile(sh);
+  assert.equal(sh.uniforms.uGroundDetail, mats.detail);
+  const f = sh.fragmentShader, gate = inMain(f, "if (uGroundDetail > 0.5)");
+  assert.ok(/uniform float uGroundDetail\b/.test(f) && gate > 0);
+  assert.ok(inMain(f, "texture2D( tCover") < gate && gate < inMain(f, "groundNoise("), "cover is read either way; noise only with detail");
+  assert.ok(gate < inMain(f, "texture2D( tGrassOrm") && inMain(f, "texture2D( tDry") > 0 && inMain(f, "texture2D( tGreen") > 0);
+  const relief = f.indexOf("texture2D( tGrassN"), before = f.lastIndexOf("if (uGroundDetail > 0.5)", relief);
+  assert.ok(relief > 0 && before > 0 && relief - before < 120, "the grass's relief is read only with detail");
+});
+check("detail: the world tells its materials when the quality step changes", () => {
+  const mats = slowMats().mats, w = world({ mats, quality: 2 });
+  w.replan(); assert.equal(mats.detail.value, 1);
+  w.quality = 0; w.replan(); assert.equal(mats.detail.value, 0);
+  w.quality = 1; w.replan(); assert.equal(mats.detail.value, 1);
+  // a new place built while at the lowest step starts without detail, too
+  const low = world({ mats: slowMats().mats, quality: 0 }); low.replan(); assert.equal(low.mats.detail.value, 0);
+});
+check("ground: earth underneath, dry and green grass laid over it by the cover, all in three's own shader", () => {
+  const { asked, mats } = slowMats(), mask = m.groundMask(blank({ cover: coverOf(10, 5, (x) => x * 25) }));
+  const g = m.groundMaterial(mats, mask, 20, 10), sh = stdShader();
+  assert.ok(g.material.map && g.material.normalMap && g.material.vertexColors && !g.material.aoMap);
+  assert.ok(asked.some((a) => a.url.endsWith("/earth.jpg")) && asked.some((a) => a.url.endsWith("/drygrass.jpg")) && asked.some((a) => a.url.endsWith("/meadow.jpg")) && asked.some((a) => a.url.endsWith("/drygrass-n.jpg")));
+  const [, said] = quiet(() => g.material.onBeforeCompile(sh));
+  assert.deepEqual(said, []);
+  const u = sh.uniforms;
+  assert.ok(u.tCover.value.isDataTexture && u.tCover.value.image.width === mask.w && u.tCover.value.image.height === mask.h);
+  assert.equal(u.tCover.value.image.data, mask.cover);
+  assert.equal(u.tCover.value.magFilter, m.THREE.LinearFilter);
+  assert.ok(u.tCover.value.unpackAlignment === 1 && u.tCover.value.version > 0, "one byte a cell in rows of any length, and marked to be sent to the graphics card");
+  assert.deepEqual(g.material.color.toArray().map((v) => +v.toFixed(2)), [1.22, 1.3, 1.44], "the photographed earth is red: Bilaspur's is paler and greyer");
+  assert.deepEqual(g.material.normalScale.toArray(), [0.8, 0.8]);
+  assert.deepEqual(u.uGroundSize.value.toArray(), [20, 10]);
+  assert.ok(u.tDry.value.colorSpace === m.THREE.SRGBColorSpace && u.tGreen.value.colorSpace === m.THREE.SRGBColorSpace && u.tGrassN.value.colorSpace !== m.THREE.SRGBColorSpace);
+  assert.ok(/texture2D\(\s*tCover/.test(sh.fragmentShader) && /vGroundAt = position\.xz/.test(sh.vertexShader));
+  assert.ok(m.THREE.ShaderChunk.normal_fragment_begin.includes("mat3 tbn"), "three still names the surface's frame tbn (the grass's relief uses it)");
+  assert.ok(sh.fragmentShader.indexOf("gGrassy =") < sh.fragmentShader.indexOf("#include <color_fragment>"), "the ground's broad tints fall on the grass too");
+  assert.equal(g.material.customProgramCacheKey(), "ground");
+  const f = sh.fragmentShader;
+  assert.ok(/gGrassy = smoothstep\([^;]*\bcov\b/.test(f), "how much grass comes from the cover");
+  assert.ok(f.includes("vec2 q = vGroundAt / uGroundSize;"), "west of the cover lies on the west of the map, north on the north (rows of the grid run along x)");
+  assert.ok(f.includes("diffuseColor.rgb = mix(diffuseColor.rgb, mix(dry, green, lush), gGrassy);"), "the grass is laid over the earth's colour");
+  assert.ok(f.includes("float lush = smoothstep(0.5, 0.8, cov);"), "and it is the cover that says whether the grass there is dry or green");
+  // what the later steps read (how grassy, and where on the grass's picture) is declared outside the block; the working names stay inside it, where they can't meet another change's (the pond cut has a q of its own)
+  assert.ok(/float gGrassy = 0\.0;\s*vec2 gUv = vGroundAt \/ 2\.3;\s*\{\s*vec2 q = vGroundAt \/ uGroundSize;/.test(f), "declared before the block opens");
+  assert.ok(/diffuseColor\.rgb = mix\(diffuseColor\.rgb, mix\(dry, green, lush\), gGrassy\);\s*\}\s*#include <color_fragment>/.test(f), "and the block is closed before three goes on");
+  assert.ok(f.indexOf("float gGrassy = 0.0;") < f.indexOf("roughnessFactor = mix(roughnessFactor, 1.0, gGrassy);") && f.split("float gGrassy").length === 2 && f.split("vec2 gUv").length === 2);
+  // what the fine detail only adjusts has its plain value before the switch, so it is there when the switch is off
+  assert.ok(/float cov = [^;]*;\s*float tuft = 0\.5;\s*if \(uGroundDetail > 0\.5\) \{/.test(f) && f.split("float tuft").length === 2 && f.split("float cov").length === 2, "cover and tuft are declared before the detail switch, once");
+  assert.ok(f.split("#include <roughnessmap_fragment>")[1].slice(0, 90).includes("roughnessFactor = mix(roughnessFactor, 1.0, gGrassy);"), "grass is matt");
+  let freed = 0, gone = 0; u.tCover.value.addEventListener("dispose", () => freed++); g.material.addEventListener("dispose", () => gone++);
+  g.dispose();
+  assert.deepEqual([freed, gone], [1, 1]);
+});
+check("ground: past the map's edge the cover carries on and eases into woodland, with no line where the map stops", () => {
+  const traced = m.groundMask(blank({ cover: coverOf(10, 5, () => 40) })), none = m.groundMask(blank());
+  assert.equal(none.beyond, 1, "a place with no cover is green beyond its edge, as inside");
+  assert.ok(traced.beyond > 0.5 && traced.beyond < 0.8, `${traced.beyond}`);
+  const { mats } = slowMats(), g = m.groundMaterial(mats, traced, 20, 10), sh = stdShader();
+  g.material.onBeforeCompile(sh);
+  const f = sh.fragmentShader;
+  assert.equal(sh.uniforms.uGroundBeyond.value, traced.beyond);
+  assert.ok(!/step\(0\.0, q\.x\)/.test(f) && !/float inside/.test(f), "no hard edge");
+  assert.equal(m.EDGE_EASE, 14);
+  assert.ok(f.includes(`float cov = mix(texture2D( tCover, clamp(q, 0.0, 1.0) ).r, uGroundBeyond, smoothstep(0.0, ${m.EDGE_EASE}.0, max(max(past.x, past.y), 0.0)));`), "the edge's own cover, easing out over that many tiles");
+  g.dispose();
+});
+check("ground: a place with no cover is plain grass: no earth or straw downloaded, no extra work in the shader", () => {
+  const { asked, mats } = slowMats(), g = m.groundMaterial(mats, m.groundMask(blank()), 20, 10), names = asked.map((a) => a.url.split("/").pop());
+  assert.ok(g.material.map?.name === "meadow" && g.material.normalMap && g.material.roughnessMap && g.material.vertexColors);
+  assert.ok(names.includes("meadow.jpg") && !names.some((n) => /^(earth|drygrass)/.test(n)), `${names}`);
+  assert.ok(!String(g.material.customProgramCacheKey()).includes("ground"));
+  assert.deepEqual(g.material.color.toArray().map((v) => +v.toFixed(2)), [0.84, 1, 0.7], "the yellower green the towns' grass had before");
+  const sh = stdShader(), before = sh.fragmentShader; g.material.onBeforeCompile(sh);
+  assert.equal(sh.fragmentShader, before);
+  const cut = m.withOpening(g.material, new m.THREE.Texture(), 20, 10);
+  assert.equal(cut.customProgramCacheKey(), "openGround");
+  const shared = mats.surface("meadow", { roughness: 1, vertexColors: true }); let lost = 0; shared.addEventListener("dispose", () => lost++);
+  assert.notEqual(g.material, shared, "its own copy: freeing it leaves the store's grass alone");
+  let gone = 0; g.material.addEventListener("dispose", () => gone++); g.dispose(); assert.deepEqual([gone, lost], [1, 0]);
+});
+check("ground: where there is water, the opening is cut and the grass still laid", () => {
+  const { mats } = slowMats(), g = m.groundMaterial(mats, m.groundMask(blank({ cover: coverOf(10, 5, () => 200) })), 20, 10);
+  const pond = new m.THREE.Texture(), cut = m.withOpening(g.material, pond, 20, 10), sh = stdShader();
+  cut.onBeforeCompile(sh);
+  assert.ok(/tOpen/.test(sh.fragmentShader) && /tCover/.test(sh.fragmentShader));
+  assert.ok(sh.uniforms.tOpen.value === pond && sh.uniforms.uMapSize.value.x === 20 && sh.uniforms.uMapSize.value.y === 10, "the pond's own picture, stretched over the whole map");
+  assert.ok(/varying vec2 vTile;\s*void main\(\) \{\s*vTile = position\.xz;/.test(sh.vertexShader), "each point of the ground knows where on the map it is");
+  assert.ok(/void main\(\) \{\s*vec2 q = vTile \/ uMapSize;\s*if \(q\.x > 0\.0 && q\.y > 0\.0 && q\.x < 1\.0 && q\.y < 1\.0 && texture2D\(tOpen, q\)\.r > 0\.5\) discard;/.test(sh.fragmentShader), "and is thrown away where the pond is");
+  assert.equal(cut.customProgramCacheKey(), "ground|openGround");
+  assert.equal(sh.fragmentShader.split("void main() {").length, 2);
+});
+check("the scene: a campus read off the satellite has worn tarmac with earth verges; a town keeps its pavements", () => {
+  const road = { k: "road", p: [[2, 10], [38, 10]], w: 2 }, used = (over) => { const { asked, mats } = slowMats(); const w = m.buildWorld(blank({ width: 40, height: 40, features: [road], ...over }), mats); w.dispose(); return asked.map((a) => a.url.split("/").pop()); };
+  const town = used({}), campus = used({ cover: coverOf(20, 20, () => 105) });
+  assert.ok(town.includes("tarmac.jpg") && town.includes("concrete.jpg"), `${town}`);
+  assert.ok(campus.includes("tarmac.jpg") && !campus.includes("concrete.jpg"), `${campus}`);
+  for (const list of [town, campus]) assert.ok(!list.includes("grass.jpg") && !list.includes("asphalt.jpg"));
+  assert.ok(campus.includes("earth.jpg") && campus.includes("drygrass.jpg") && !town.includes("earth.jpg") && !town.includes("drygrass.jpg") && town.includes("meadow.jpg"), "a town's ground is plain grass");
+});
+check("the scene: on a campus read off the satellite the ground is the lawn, narrow lanes have no centre line, and gates are weathered", () => {
+  const pillar = (x) => ({ k: "gate-pillar", x, y: 30, w: 1, h: 2, img: "" });
+  const built = (over) => { const { mats } = slowMats(), w = m.buildWorld(blank({ width: 40, height: 40, ...over }), mats), meshes = []; w.group.traverse((o) => { if (o.isMesh) meshes.push(o); }); w.dispose(); return meshes; };
+  const cover = coverOf(20, 20, () => 105), lawn = { k: "lawn", p: box(4, 20, 12, 28) }, lane = (w) => ({ k: "road", p: [[2, 10], [38, 10]], w });
+  // the ground's picture is laid at the size that suits it: earth in big pieces, grass in small
+  for (const [over, name, tile] of [[{ cover }, "earth", 5.3], [{}, "meadow", 2.9]]) {
+    const g = built(over).find((o) => o.material.map?.name === name && o.material.vertexColors), pos = g.geometry.attributes.position, uv = g.geometry.attributes.uv;
+    for (const i of [1, 7, pos.count - 1]) assert.ok(Math.abs(uv.getX(i) - pos.getX(i) / tile) < 1e-5 && Math.abs(uv.getY(i) - pos.getZ(i) / tile) < 1e-5, `${name} ${i}`);
+  }
+  const meadows = (ms) => ms.filter((o) => o.material.map?.name === "meadow").length, lines = (ms) => ms.filter((o) => !o.material.map && o.material.color?.getHex() === 0xf0eee2).length;
+  assert.deepEqual([meadows(built({})), meadows(built({ features: [lawn] })), meadows(built({ cover, features: [lawn] }))], [1, 2, 0], "town ground, town ground + lawn, campus: neither");
+  assert.deepEqual([lines(built({ features: [lane(3)] })), lines(built({ cover, features: [lane(3)] })), lines(built({ cover, features: [lane(4)] })), lines(built({ features: [lane(2)] }))], [1, 0, 1, 0]);
+  const plaster = (ms) => ms.filter((o) => o.material.map?.name === "plaster").map((o) => `${o.material.color.getHexString()} ${o.material.customProgramCacheKey()}`);
+  assert.deepEqual(plaster(built({ props: [pillar(10)] })), ["b4514a weather:wall"], "a brick-red gate pillar");
+  assert.deepEqual(plaster(built({ props: [pillar(10), pillar(14), { k: "gate-arch", x: 10, y: 28, w: 5, h: 2, img: "", t: "A", gate: { x0: 10.5, x1: 14.5, z: 31.5, left: 2, right: 2 } }] })), ["f4f1e8 weather:wall"], "the whitewashed pillars of an iron gate");
+});
+check("the scene: a town visited after the campus has its own kerbed roads and plain grass: nothing of the campus is left on the shared materials", () => {
+  const { mats } = slowMats(), features = [{ k: "road", p: [[2, 10], [38, 10]], w: 2 }], cover = coverOf(20, 20, () => 105);
+  const roads = (w) => { const out = []; w.group.traverse((o) => { if (o.isMesh && o.material.map?.name === "tarmac") out.push(o.material); }); return out; };
+  const campus = m.buildWorld(blank({ width: 40, height: 40, features, cover }), mats);
+  const shared = mats.surface("tarmac", { tint: 0xcfcac2, roughness: 0.9, polygonOffset: 4 }); let lost = 0; shared.addEventListener("dispose", () => lost++);
+  assert.ok(roads(campus).length === 1 && roads(campus)[0] !== shared && roads(campus)[0].customProgramCacheKey() === "crumbling");
+  assert.notEqual(shared.customProgramCacheKey(), "crumbling", "the store's tarmac is not the one that was worn");
+  campus.dispose();
+  assert.equal(lost, 0);
+  const town = m.buildWorld(blank({ width: 40, height: 40, features }), mats);
+  assert.deepEqual(roads(town), [shared]);
+  const grounds = []; town.group.traverse((o) => { if (o.isMesh && String(o.material.customProgramCacheKey()).includes("ground")) grounds.push(o); });
+  assert.equal(grounds.length, 0);
+  town.dispose(); assert.equal(lost, 0);
+  const again = m.buildWorld(blank({ width: 40, height: 40, features, cover }), mats);
+  assert.equal(roads(again)[0].customProgramCacheKey(), "crumbling"); again.dispose();
+});
+check("the scene: leaving a place frees its ground, the cover laid on it and the worn copy of the road", () => {
+  for (const over of [{ cover: coverOf(20, 20, () => 105) }, {}]) {
+    const { mats } = slowMats(), w = m.buildWorld(blank({ width: 40, height: 40, features: [{ k: "road", p: [[2, 10], [38, 10]], w: 2 }], ...over }), mats), own = [];
+    w.group.traverse((o) => { if (o.isMesh && (["earth", "meadow"].includes(o.material.map?.name) && o.material.vertexColors || o.material.customProgramCacheKey() === "crumbling")) own.push(o.material); });
+    assert.equal(own.length, over.cover ? 2 : 1, "the ground, and on a campus its roads");
+    const freed = new Set(); for (const mat of own) mat.addEventListener("dispose", () => freed.add(mat));
+    let cover = 0; if (over.cover) { const sh = stdShader(); own.find((x) => x.customProgramCacheKey() === "ground").onBeforeCompile(sh); sh.uniforms.tCover.value.addEventListener("dispose", () => cover++); }
+    w.dispose();
+    assert.equal(freed.size, own.length); assert.equal(cover, over.cover ? 1 : 0);
+  }
+});
+const LAYERS = ["plaster2:dcc690", "lawn:d8dc7a", "plaster2:cdb98a", "tarmac:b9b4ac", "plain:3d7f62", "plain:f2f2ec", "plain:5b4636", "plain:4c70a8", "plain:e8c440", "concrete:d4d0c4", "concrete:cac6ba", "plain:b9bec4", "wood:c9a27a", "plain:2b3a34", "wood:e0b98c", "plain:2f6b4a", "concrete:f0e6d2", "plain:23262a", "5b4636@0.9@0", "23262a@0.6@0.5"]; // (the last two: railway sleepers and railings, whose colours other things share)
+check("the six real places: every layer of ground and street furniture is drawn, in its own colour, and the trees are dry-season greens", () => {
+  const seen = new Set(), hsl = { h: 0, s: 0, l: 0 }, c = new m.THREE.Color();
+  let leaves = 0, lamps = 0; const plainLeaves = [], green = { near: 0, far: 0 }, other = { near: 0, far: 0 };
+  for (const file of readdirSync(sceneDir)) {
+    const scene = JSON.parse(readFileSync(path.join(sceneDir, file), "utf8"));
+    scene.props = scene.props.filter((p) => !m.hasModel(p.k)); // (downloaded models aren't what is looked at here)
+    const { mats } = slowMats(), w = m.buildWorld(scene, mats);
+    w.group.traverse((o) => {
+      if (!o.isMesh) return;
+      for (const mat of [o.material].flat()) { seen.add(`${mat.map?.name ?? "plain"}:${mat.color?.getHexString()}`); seen.add(`${mat.color?.getHexString()}@${mat.roughness}@${mat.metalness}`); if (mat === mats.lampHead()) lamps++; }
+      const leafy = o.isInstancedMesh && String(o.material.customProgramCacheKey?.()).startsWith("leafy");
+      if (leafy && !o.instanceColor) plainLeaves.push(`${file} ${o.material.customProgramCacheKey()}`);
+      if (leafy && o.instanceColor) for (let i = 0; i < o.count; i += 7) {
+        o.getColorAt(i, c); c.getHSL(hsl); leaves++;
+        const kind = o.geometry.attributes.position.count > 400 ? "near" : "far";
+        if (hsl.h > 0.19 && hsl.h < 0.29 && hsl.s > 0.3 && hsl.s < 0.56 && hsl.l > 0.2 && hsl.l < 0.42) green[kind]++; else other[kind]++;
+      }
+    });
+    w.dispose();
+  }
+  assert.deepEqual(LAYERS.filter((k) => !seen.has(k)), []);
+  assert.ok(lamps > 0, "street lamps have their heads");
+  assert.deepEqual([...new Set(plainLeaves)], [], "every tree's leaves are given a green of their own");
+  for (const k of ["near", "far"]) assert.ok(green[k] > 1000 && green[k] > 9 * other[k], `${k}: ${green[k]} green, ${other[k]} not (those in blossom)`);
+});
+check("roads: a ribbon knows how far across it each point is, so its edges can crumble; other flat shapes have no edge", () => {
+  const b = new m.FlatBuilder(0, 1);
+  b.ribbon([[0, 0], [10, 0]], 2, false);
+  const g = b.build(), side = g.attributes.side, pos = g.attributes.position;
+  assert.equal(side.count, pos.count);
+  // one edge is +1 and the other -1 (so the middle of the road, between them, is 0 and stays whole)
+  for (let i = 0; i < pos.count; i++) assert.ok(Math.abs(side.getX(i) - pos.getZ(i)) < 1e-6, `at z ${pos.getZ(i)} side ${side.getX(i)}`);
+  assert.deepEqual([...new Set([...side.array])].sort(), [-1, 1]);
+  // and the whole width is there: 10 long by 2 wide
+  let area = 0;
+  for (let i = 0; i < pos.count; i += 3) area += Math.abs((pos.getX(i + 1) - pos.getX(i)) * (pos.getZ(i + 2) - pos.getZ(i)) - (pos.getX(i + 2) - pos.getX(i)) * (pos.getZ(i + 1) - pos.getZ(i))) / 2;
+  assert.ok(!g.index && Math.abs(area - 20) < 1e-6, `area ${area}`);
+  const joint = new m.FlatBuilder(0, 1);
+  joint.ribbon([[0, 0], [10, 0], [10, 10]], 2);
+  const js = joint.build().attributes.side, jp = joint.build().attributes.position;
+  for (let i = 0; i < jp.count; i++) { const x = jp.getX(i), z = jp.getZ(i), d = Math.min(Math.hypot(x, z), Math.hypot(x - 10, z), Math.hypot(x - 10, z - 10)); if (d < 1e-6) assert.equal(js.getX(i), 0, "the middle of a round joint"); }
+  assert.ok([...js.array].every((v) => v >= -1 && v <= 1));
+  // the round joint at the bend and the round ends crumble at their rims like the straight edges
+  let rims = 0;
+  for (let i = 0; i < jp.count; i++) { const x = jp.getX(i), z = jp.getZ(i); for (const [px, pz] of [[0, 0], [10, 0], [10, 10]]) if (Math.abs(Math.hypot(x - px, z - pz) - 1) < 1e-6) { assert.equal(Math.abs(js.getX(i)), 1, `rim at ${x},${z}`); rims++; } }
+  assert.ok(rims >= 3 * 14, `${rims}`);
+  const flat = new m.FlatBuilder(0, 1);
+  flat.polygon(box(0, 0, 4, 4)); flat.rect(5, 5, 6, 6); flat.disc(8, 8, 1);
+  assert.ok([...flat.build().attributes.side.array].every((v) => v === 0));
+});
+check("roads: worn tarmac breaks up along its edges, in three's own shader, and nowhere else", () => {
+  const { mats } = slowMats(), road = m.crumbling(mats.surface("tarmac", { polygonOffset: 4 }).clone()), sh = stdShader();
+  const [, said] = quiet(() => road.onBeforeCompile(sh));
+  assert.deepEqual(said, []);
+  assert.ok(/attribute float side/.test(sh.vertexShader) && /vRoadSide = side/.test(sh.vertexShader));
+  assert.ok(/abs\(vRoadSide\)/.test(sh.fragmentShader) && /discard/.test(sh.fragmentShader.split("abs(vRoadSide)")[1].slice(0, 300)));
+  assert.ok(sh.fragmentShader.includes("if (abs(vRoadSide) > 0.78 + 0.22 * ("), "only the outer fifth or so of each side breaks up: the middle of the road is never thrown away");
+  assert.equal(road.customProgramCacheKey(), "crumbling");
+  const used = (over) => { const { mats } = slowMats(), w = m.buildWorld(blank({ width: 40, height: 40, features: [{ k: "road", p: [[2, 10], [38, 10]], w: 2 }, { k: "asphalt", p: box(20, 20, 30, 30) }], ...over }), mats), keys = []; w.group.traverse((o) => { if (o.isMesh && o.material.map?.name === "tarmac") keys.push(o.material.customProgramCacheKey()); }); w.dispose(); return keys.sort(); };
+  assert.deepEqual(used({ cover: coverOf(20, 20, () => 105) }).filter((k) => k === "crumbling").length, 1, "the campus's roads, not its car parks");
+  assert.equal(used({}).filter((k) => k === "crumbling").length, 0, "a town's roads have kerbs");
+});
+check("textures: nothing in the folder is left over from a surface no longer used", () => {
+  const named = new Set(["leaf"]);
+  for (const f of readdirSync(path.join(lib, "world3d"))) for (const [, n] of readFileSync(path.join(lib, "world3d", f), "utf8").matchAll(/(?:surface\(|texture\(|tex: |roofTex: )[`'](\w+)/g)) named.add(n);
+  for (const f of readdirSync(texDir)) assert.ok(named.has(f.replace(/(-n|-orm)?\.(jpg|png)$/, "")), `${f} is used nowhere`);
+});
+check("grass: blades take their height and their dryness from the mask", () => {
+  const mask = m.groundMask(blank({ cover: coverOf(10, 5, (x) => (x < 5 ? 105 : 255)) })), g = new m.Grass(mask), sh = stdShader();
+  g.mesh.material.onBeforeCompile(sh);
+  const t = sh.uniforms.tMask.value;
+  assert.ok(t.format === m.THREE.RGFormat && t.image.data.length === mask.w * mask.h * 2);
+  const i = 5 * mask.w + 6, j = 5 * mask.w + 34;
+  assert.deepEqual([t.image.data[i * 2], t.image.data[i * 2 + 1]], [mask.grass[i], mask.cover[i]]);
+  assert.ok(t.image.data[j * 2 + 1] === 255 && t.image.data[i * 2 + 1] < 140);
+  assert.ok(/\.g\b/.test(sh.vertexShader.split("tMask, ")[1].slice(0, 500)), "the shader reads the dryness");
+  const vs = sh.vertexShader;
+  assert.ok(vs.includes("float tall = mk.r, lush = smoothstep(0.5, 0.8, mk.g);"), "red is how tall the blade stands there (none on tarmac, roofs or bare earth), green how lush");
+  assert.ok(/\btall\b/.test(vs.split("float tall = mk.r")[1].split("vGrass =")[0]), "and the blade is scaled by it");
+  assert.ok(vs.includes("vGrass = mix(straw, green, lush) *"), "straw where it is dry, green where it is lush");
+  assert.equal(sh.uniforms.uBeyond.value, mask.beyond);
+  assert.ok(!/vec2\(1\.0, 0\.62\)/.test(sh.vertexShader) && sh.vertexShader.includes(`mk = mix(mk, vec2(1.0, uBeyond), smoothstep(0.0, ${m.EDGE_EASE}.0, max(max(past.x, past.y), 0.0)));`), "past the edge the blades ease into what lies beyond, with no line");
+  const plain = new m.Grass(m.groundMask(blank())), sh2 = stdShader(); plain.mesh.material.onBeforeCompile(sh2);
+  assert.equal(sh2.uniforms.uBeyond.value, 1); plain.dispose();
+  g.dispose();
+});
+check("leaves: the trees wear photographed fronds once they arrive, and painted ones until then or if they never do", () => {
+  const asked = [], load = (url, ok, bad) => asked.push({ url, ok, bad });
+  m.releaseFoliageTextures(true);
+  const t = m.leafTexture(load), painted = t.image;
+  assert.equal(m.leafTexture(load), t);
+  assert.ok(asked.length === 1 && asked[0].url.endsWith("/world3d/tex/leaf.png"));
+  const v = t.version; let freed = 0; t.addEventListener("dispose", () => freed++);
+  asked[0].bad(new Error("offline"));
+  assert.ok(t.image === painted && t.version === v);
+  m.releaseFoliageTextures(true);
+  const again = [], t2 = m.leafTexture((url, ok, bad) => again.push({ ok })), pic = { width: 512, height: 512 }, v2 = t2.version;
+  let freed2 = 0; t2.addEventListener("dispose", () => freed2++);
+  again[0].ok(pic);
+  assert.ok(t2.image === pic && t2.version > v2 && freed2 === 1, "the painted card's copy is freed: the photograph is another size");
+  assert.equal(t2.colorSpace, m.THREE.SRGBColorSpace);
+  m.releaseFoliageTextures(true);
+  const late = [], t3 = m.leafTexture((url, ok) => late.push(ok)), was = t3.image;
+  m.releaseFoliageTextures(true);
+  late[0]({ width: 512, height: 512 });
+  assert.equal(t3.image, was, "a picture that comes after the card was dropped is dropped too");
+  m.releaseFoliageTextures(true);
+});
 
 console.log(`${passed} checks passed${failed ? `, ${failed} FAILED` : ""}`);
 if (failed) process.exitCode = 1;

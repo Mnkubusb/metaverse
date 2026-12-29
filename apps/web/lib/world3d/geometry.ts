@@ -52,15 +52,18 @@ export function offsetRing(ring: Pt[], d: number): Pt[] {
 export class FlatBuilder {
   private pos: number[] = [];
   private uv: number[] = [];
+  /** ribbons: how far across each point is, -1 and 1 at the two edges and 0 down the middle (0 for other shapes) */
+  private side: number[] = [];
   constructor(private y: number, private uvScale: number) {}
 
-  private tri(a: Pt, b: Pt, c: Pt) {
+  private tri(a: Pt, b: Pt, c: Pt, sa = 0, sb = 0, sc = 0) {
     // wind so the normal points up (+Y)
     const cross = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
-    const order = cross > 0 ? [a, c, b] : [a, b, c];
-    for (const p of order) {
+    const order: [Pt, number][] = cross > 0 ? [[a, sa], [c, sc], [b, sb]] : [[a, sa], [b, sb], [c, sc]];
+    for (const [p, s] of order) {
       this.pos.push(p[0], this.y, p[1]);
       this.uv.push(p[0] / this.uvScale, p[1] / this.uvScale);
+      this.side.push(s);
     }
   }
 
@@ -75,10 +78,11 @@ export class FlatBuilder {
     }
   }
 
-  disc(cx: number, cy: number, r: number, segs = 14) {
+  /** `rim`: what its edge counts as across a ribbon (1 for a ribbon's round joint or end). */
+  disc(cx: number, cy: number, r: number, segs = 14, rim = 0) {
     for (let i = 0; i < segs; i++) {
       const a0 = (i / segs) * Math.PI * 2, a1 = ((i + 1) / segs) * Math.PI * 2;
-      this.tri([cx, cy], [cx + Math.cos(a0) * r, cy + Math.sin(a0) * r], [cx + Math.cos(a1) * r, cy + Math.sin(a1) * r]);
+      this.tri([cx, cy], [cx + Math.cos(a0) * r, cy + Math.sin(a0) * r], [cx + Math.cos(a1) * r, cy + Math.sin(a1) * r], 0, rim, rim);
     }
   }
 
@@ -92,11 +96,11 @@ export class FlatBuilder {
       const nx = (-dy / l) * r, ny = (dx / l) * r;
       const p0: Pt = [a[0] + nx, a[1] + ny], p1: Pt = [a[0] - nx, a[1] - ny];
       const p2: Pt = [b[0] - nx, b[1] - ny], p3: Pt = [b[0] + nx, b[1] + ny];
-      this.tri(p0, p1, p2);
-      this.tri(p0, p2, p3);
+      this.tri(p0, p1, p2, 1, -1, -1);
+      this.tri(p0, p2, p3, 1, -1, 1);
     }
     points.forEach((p, i) => {
-      if (caps || (i > 0 && i < points.length - 1)) this.disc(p[0], p[1], r);
+      if (caps || (i > 0 && i < points.length - 1)) this.disc(p[0], p[1], r, 14, 1);
     });
   }
 
@@ -111,6 +115,7 @@ export class FlatBuilder {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3));
     g.setAttribute('uv', new THREE.Float32BufferAttribute(this.uv, 2));
+    g.setAttribute('side', new THREE.Float32BufferAttribute(this.side, 1));
     const normals = new Float32Array(this.pos.length);
     for (let i = 1; i < normals.length; i += 3) normals[i] = 1;
     g.setAttribute('normal', new THREE.BufferAttribute(normals, 3));

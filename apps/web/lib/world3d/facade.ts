@@ -2,9 +2,9 @@ import * as THREE from 'three';
 import { MeshBuilder, Pt, hash2, offsetRing, signedArea } from './geometry';
 import { LOOKS, type Look } from './looks';
 import { LIT_CELLS, WINDOW_CELLS } from './materials';
+import { PLINTH, STOREY } from './sizes';
 
-export const STOREY = 1.25;   // tiles per floor
-export const PLINTH = 0.16;
+export { PLINTH, STOREY };
 export const DOOR_H = 1.5;
 const RECESS = 0.09;          // how far window glass sits back in the wall
 const WIDE = 0.52, TALL = 0.62, SILL = 0.42;
